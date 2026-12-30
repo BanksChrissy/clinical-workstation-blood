@@ -1,0 +1,126 @@
+namespace calc
+
+// All synthetic arithmetic checks. No suggested clinical orders.
+priv fn sample() -> Order {
+    Order { delivery: "Bolus", dose: "2", unit: "mg", amount: "5", concentration_unit: "mg", volume: "1" }
+}
+
+test "fixed order ignores irrelevant fields" {
+    let out = calculate(Order { basis: "Unknown", weight: "abc", duration: "0", time_unit: "sec", ..sample() })
+    assert out.ok
+    assert out.dose_amount == "2"
+    assert out.volume == "0.4 mL"
+    assert out.rate == ""
+    assert out.hourly_dose == ""
+    assert out.warnings.is_empty()
+    assert out.concentration_per_ml == "5"
+    assert volume_for("2", "5") == "0.4"
+}
+
+test "conversion and time basis combine on a measured weighted order" {
+    let out = calculate(Order {
+        delivery: "Infusion", dose: "0.1", unit: "micrograms", per_kg: true, weight: "80",
+        basis: "Measured", time_unit: "min", amount: "4", concentration_unit: "mg", volume: "250",
+    })
+    assert out.ok
+    assert out.dose_amount == "8"
+    assert out.hourly_dose == "480"
+    assert out.concentration_per_ml == "0.016"
+    assert out.rate == "30 mL/hour"
+    assert out.volume == ""
+    assert out.order == "0.1 micrograms/kg/min"
+    assert out.steps[4].contains("0.001 mg/micrograms")
+}
+
+test "per-hour infusion avoids double conversion" {
+    let out = calculate(Order {
+        delivery: "Infusion", dose: "0.5", per_kg: true, weight: "30", basis: "Measured",
+        time_unit: "hour", amount: "3", volume: "50", ..sample()
+    })
+    assert out.ok
+    assert out.hourly_dose == "15"
+    assert out.rate_ml_hour == "250"
+}
+
+test "timed infusion separates total dose and rate" {
+    let out = calculate(Order {
+        delivery: "Timed infusion", dose: "500", duration: "30",
+        amount: "1", concentration_unit: "g", volume: "100", ..sample()
+    })
+    assert out.ok
+    assert out.order == "500 mg over 30 min"
+    assert out.volume == "50 mL"
+    assert out.rate == "100 mL/hour"
+    assert out.hourly_dose == "1000"
+    assert out.resolved == "500 mg total over 30 min (1000 mg/hour)"
+}
+
+test "mL orders ignore concentration and label weight estimates" {
+    let out = calculate(Order {
+        per_kg: true, weight: "20", basis: "Estimated", unit: "mL",
+        volume: "0", concentration_unit: "bad", amount: "", ..sample()
+    })
+    assert out.ok
+    assert out.volume == "40 mL"
+    assert out.concentration_per_ml == ""
+    assert out.warnings.len() == 1
+    assert out.warnings[0].contains("estimated weight of 20 kg")
+    let timed = calculate(Order { delivery: "Timed infusion", dose: "100", unit: "mL", duration: "20" })
+    assert timed.rate_ml_hour == "300"
+}
+
+test "distinct dimensions only convert between mass units" {
+    assert units().len() == 7
+    for u in units() {
+        for c in units() {
+            let out = calculate(Order { unit: u.clone(), concentration_unit: c.clone(), ..sample() })
+            let valid = u == "mL" || u == c || (mass_power(u) >= 0 && mass_power(c) >= 0)
+            assert out.ok == valid
+            if !valid { assert out.volume == "" && out.rate == "" && !out.error.is_empty() }
+        }
+    }
+}
+
+test "invalid numeric data is rejected without stale results" {
+    for invalid in ["", " ", "0", "-0", "1e9999", "1e-9999", "1e", "1e-", "+", "−2", "＋", "0x1", "1_0", "-1", "1mg", "1/2", "1,0", ".", "..", "0..0", "NaN", "false", "Infinity"] {
+        let out = calculate(Order { dose: invalid.clone(), ..sample() })
+        assert !out.ok && !out.error.is_empty() && out.volume == ""
+        assert !calculate(Order { amount: invalid.clone(), ..sample() }).ok
+        assert !calculate(Order { volume: invalid.clone(), ..sample() }).ok
+        assert !calculate(Order { delivery: "Timed infusion", duration: invalid.clone(), ..sample() }).ok
+    }
+    assert !calculate(Order { delivery: "Infusion", ..sample() }).ok
+    assert !calculate(Order { unit: "mcg", ..sample() }).ok
+    assert !calculate(Order { per_kg: true, weight: "20", ..sample() }).ok
+    assert !calculate(Order { dose: std.text.repeat("9", 1025), ..sample() }).ok
+}
+
+test "weight has an exact inclusive ceiling" {
+    assert valid_weight("500")
+    assert !valid_weight("500.0000000000000000001")
+    assert !valid_weight("0")
+    assert !valid_weight("-1")
+    assert !calculate(Order { per_kg: true, weight: "500.0000000000000000001", basis: "Measured", ..sample() }).ok
+    let out = calculate(Order { per_kg: true, weight: "20", basis: "Measured", dose: "0.1", ..sample() })
+    assert out.volume_ml == "0.4"
+    assert out.warnings.is_empty()
+}
+
+test "large factors may cancel without a spurious intermediate overflow" {
+    let out = calculate(Order { dose: "1e308", unit: "g", amount: "1e308", concentration_unit: "micrograms", ..sample() })
+    assert out.ok
+    assert out.volume_ml == "1000000"
+    assert !out.concentration.contains("e+")
+    assert !calculate(Order { dose: "1e308", per_kg: true, weight: "500", basis: "Measured", ..sample() }).ok
+    assert !calculate(Order { dose: "1e-300", amount: "1e100", ..sample() }).ok
+    assert !calculate(Order { dose: "5e-324", per_kg: true, weight: "0.5", basis: "Measured", ..sample() }).ok
+}
+
+test "rounded results and rounded intermediate steps are labeled separately" {
+    let out = calculate(Order { dose: "1", amount: "3", ..sample() })
+    assert out.volume == "≈ 0.3333333333333333 mL"
+    assert out.warnings.len() == 1
+    let exact = calculate(Order { dose: "1", amount: "1", volume: "3", ..sample() })
+    assert exact.volume == "3 mL"
+    assert exact.steps[2].contains("≈ 3 mL")
+}

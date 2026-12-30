@@ -1,0 +1,622 @@
+namespace station
+
+// The build extracts v59 labels, range constraints and selectors, never the
+// original renderer. Both hosts receive the same Blood-generated controls.
+@derive(std.Json)
+priv struct SheetField {
+    section: str
+    label: str
+    kind: str
+    opts: Vec<str>
+    hint: str
+    low: str
+    high: str
+    integer: bool = false
+    positive: bool = false
+}
+
+@derive(std.Json)
+priv struct RowPattern {
+    label: str
+    fields: Vec<SheetField>
+}
+
+@derive(std.Json)
+priv struct FormSpec {
+    title: str
+    sub: str
+    fields: Vec<SheetField>
+    rows: Vec<RowPattern> = []
+}
+
+@derive(std.Json)
+priv struct SheetDraft {
+    area: str
+    title: str
+    values: Vec<str> = []
+    extra: Vec<u64> = []
+}
+
+@derive(std.Json)
+priv struct Sheets {
+    drafts: Vec<SheetDraft> = []
+    section: u64 = 0
+    confirm: str = ""
+}
+
+priv struct SheetView {
+    entries: Vec<SheetField> = []
+    sections: Vec<str> = []
+    position: Vec<u64> = []
+    base_count: u64 = 0
+}
+
+priv fn sheet_layout(form: FormSpec, draft: SheetDraft) -> Option<SheetView> {
+    if form.fields.is_empty() || draft.extra.len() > 40 { return .None }
+    let view = SheetView {}
+    for f in form.fields {
+        let name = if f.section.is_empty() { "Details" } else { f.section.clone() }
+        if view.sections.is_empty() || view.sections[view.sections.len() - 1] != name {
+            view.sections.push(move name)
+        }
+        view.entries.push(f.clone())
+        view.position.push(view.sections.len() - 1)
+    }
+    view.base_count = view.sections.len()
+    let counts = Vec.filled<u64>(form.rows.len(), 0)
+    for index in draft.extra {
+        if index >= form.rows.len() || form.rows[index].fields.is_empty() { return .None }
+        counts[index] += 1
+        view.sections.push("${form.rows[index].label}  /  ${counts[index]}")
+        for spec in form.rows[index].fields {
+            view.entries.push(spec.clone())
+            view.position.push(view.sections.len() - 1)
+        }
+    }
+    if view.entries.len() != draft.values.len() { return .None }
+    .Some(move view)
+}
+
+priv fn sheet_slot(s: Desk, form: FormSpec) -> u64 {
+    for i in 0..s.sheets.drafts.len() {
+        let d = s.sheets.drafts[i]
+        if d.area == s.screen && d.title == form.title { return i }
+    }
+    s.sheets.drafts.len()
+}
+
+priv fn recorded_fields(d: SheetDraft) -> u64 {
+    let n: u64 = 0
+    for value in d.values {
+        if !value.is_empty() && value != "Not recorded" { n += 1 }
+    }
+    n
+}
+
+priv fn digits_only(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        if s.byte(i) < 48 || s.byte(i) > 57 { return false }
+    }
+    true
+}
+
+priv fn sheet_leap(y: u64) -> bool {
+    y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+}
+
+// An explicit UTC clock avoids interpreting a user-entered wall time in the
+// desktop's time zone on one host and the tablet's time zone on another.
+priv fn sheet_datetime(s: str) -> Option<u64> {
+    if s.len() != 16 && s.len() != 19 { return .None }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = match i {
+            4 | 7 => b == 45,
+            10 => b == 32 || b == 84,
+            13 | 16 => b == 58,
+            _ => b >= 48 && b <= 57
+        }
+        if !ok { return .None }
+    }
+    let year = std.num.parse_u64(s[0..4]) ?? 0
+    let month = std.num.parse_u64(s[5..7]) ?? 0
+    let day = std.num.parse_u64(s[8..10]) ?? 0
+    let hour = std.num.parse_u64(s[11..13]) ?? 99
+    let minute = std.num.parse_u64(s[14..16]) ?? 99
+    let second = if s.len() == 19 { std.num.parse_u64(s[17..19]) ?? 99 } else { 0 }
+    if year < 1970 || month < 1 || month > 12 || day == 0 || hour > 23 || minute > 59 || second > 59 { return .None }
+    let feb: u64 = if sheet_leap(year) { 29 } else { 28 }
+    let lengths: Vec<u64> = [31, feb, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if day > lengths[month - 1] { return .None }
+    let y = year - 1
+    let days = (year - 1970) * 365 + y / 4 - y / 100 + y / 400 - 477
+    for m in 1..month { days += lengths[m - 1] }
+    .Some((((days + day - 1) * 24 + hour) * 60 + minute) * 60000 + second * 1000)
+}
+
+priv fn sheet_number(value: str) -> bool {
+    if value.len() > 48 { return false }
+    let parts = value.split(".")
+    if parts.len() == 1 { return digits_only(value) }
+    parts.len() == 2 && value.len() > 1 && (parts[0].is_empty() || digits_only(parts[0])) &&
+        (parts[1].is_empty() || digits_only(parts[1]))
+}
+
+priv fn sheet_error(spec: SheetField, value: str, now: u64) -> str {
+    if value.is_empty() { return "" }
+    if value.len() > 4096 { return "Shorten this entry to 4096 bytes." }
+    if spec.kind == "select" && !spec.opts.contains(value) { return "Choose one listed option." }
+    if spec.kind == "datetime-local" {
+        let .Some(t) = sheet_datetime(value) else { return "Use YYYY-MM-DD HH:MM in UTC." }
+        if t > now { return "Time is in the future." }
+    }
+    if spec.kind == "number" {
+        if !sheet_number(value) { return "Enter a nonnegative decimal." }
+        let n = std.num.parse_f64(value) ?? return "Check the number."
+        if !std.f64.is_finite(n) { return "Check the number." }
+        if spec.positive && n <= 0.0 { return "Enter a value above zero." }
+        if spec.integer && value.contains(".") {
+            let tail = value.split(".")[1].clone()
+            if !tail.replace("0", "").is_empty() { return "Enter a whole number." }
+        }
+        if !spec.low.is_empty() && n < (std.num.parse_f64(spec.low) ?? 0.0) { return "Minimum ${spec.low}." }
+        if !spec.high.is_empty() && n > (std.num.parse_f64(spec.high) ?? 0.0) { return "Maximum ${spec.high}." }
+    }
+    ""
+}
+
+// Reproduce v59's four-input reconciliation in integer decimal units.
+// A blank volume never silently becomes zero.
+priv fn volume_delta(inputs: Vec<str>) -> Option<str> {
+    if inputs.len() != 4 { return .None }
+    let scale: u64 = 0
+    for v in inputs {
+        if !sheet_number(v) { return .None }
+        let pieces = v.split(".")
+        if pieces.len() == 2 { scale = std.num.max(scale, pieces[1].len()) }
+    }
+    let total = std.bigint.BigInt.zero()
+    for i in 0..inputs.len() {
+        let pieces = inputs[i].split(".")
+        let places = if pieces.len() == 2 { pieces[1].len() } else { 0 }
+        let units = inputs[i].replace(".", "")
+        units.push(std.text.repeat("0", scale - places))
+        let n = std.bigint.BigInt.parse(units) ?? return .None
+        total = if i == 0 { move n } else { total.sub(n) }
+    }
+    if total.is_zero() { return .Some("0") }
+    let digits = total.abs().to_str()
+    if digits.len() <= scale { digits = "${std.text.repeat("0", scale + 1 - digits.len())}$digits" }
+    let point = digits.len() - scale
+    let last = digits.len()
+    while last > point && digits.byte(last - 1) == 48 { last -= 1 }
+    let value = if last > point { "${digits[0..point]}.${digits[point..last]}" } else { digits[0..point].clone() }
+    if total.is_neg() { return .Some("-$value") }
+    .Some(move value)
+}
+
+priv fn worksheet_delta(layout: SheetView, d: SheetDraft) -> Option<str> {
+    let volumes: Vec<str> = []
+    for key in ["Available vial volume (mL)", "Administered volume (mL)", "Remaining / waste volume (mL)", "Other accounted volume (mL)"] {
+        for i in 0..layout.entries.len() {
+            if layout.entries[i].label == key { volumes.push(d.values[i].clone()) }
+        }
+    }
+    volume_delta(volumes)
+}
+
+priv fn reconciliation(layout: SheetView, d: SheetDraft) -> str {
+    if d.title != "Controlled substance reconciliation" { return "" }
+    let .Some(delta) = worksheet_delta(layout, d) else { return "All four volumes are needed. Enter an explicit 0 for none." }
+    "Volume difference   $delta mL. Arithmetic alone cannot verify a witness or disposal."
+}
+
+priv fn sheet_text(layout: SheetView, d: SheetDraft) -> str {
+    let out: Vec<str> = []
+    let previous = layout.sections.len()
+    for i in 0..layout.entries.len() {
+        if d.values[i].is_empty() { continue }
+        let j = layout.position[i]
+        if j != previous {
+            out.push(layout.sections[j].clone())
+            previous = j
+        }
+        out.push("${layout.entries[i].label}: ${d.values[i]}")
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn sheet_index(mut p: Page, s: Desk, list: Vec<FormSpec>) {
+    field(mut p, "Find a worksheet", s.query, "sheet:query", [])
+    let seen: u64 = 0
+    for i in 0..list.len() {
+        let spec = list[i]
+        if !matches("${spec.title} ${spec.sub}", s.query) { continue }
+        let slot = sheet_slot(s, spec)
+        let n = if slot < s.sheets.drafts.len() { recorded_fields(s.sheets.drafts[slot]) } else { 0 }
+        let description = if n > 0 { "Draft · $n entries   /   ${spec.sub}" } else { spec.sub.clone() }
+        row(mut p, spec.title, description, "sheet:open:$i")
+        seen += 1
+    }
+    if seen == 0 { paragraph(mut p, "No matching worksheets. Clear the search to see all forms.", true) }
+}
+
+priv fn sheet_fields(mut p: Page, d: SheetDraft, layout: SheetView, active: u64) {
+    for i in 0..layout.entries.len() {
+        if layout.position[i] != active { continue }
+        let spec = layout.entries[i]
+        let caption = if spec.kind == "datetime-local" { "${spec.label}   /   UTC" } else { spec.label.clone() }
+        let choices = spec.opts.clone()
+        if !choices.is_empty() && !choices.contains("") { choices.insert(0, "") ?? () }
+        if caption.len() > p.w / 8 { paragraph(mut p, caption, false) }
+        field(mut p, caption, d.values[i], "sheet:field:$i", choices)
+        if !spec.hint.is_empty() { paragraph(mut p, spec.hint, true) }
+        if spec.kind == "datetime-local" { paragraph(mut p, "YYYY-MM-DD HH:MM   /   UTC", true) }
+    }
+}
+
+priv fn sheets(mut p: Page, s: Desk, payload: str) {
+    p.f.resource = s.screen.clone()
+    if payload.is_empty() { return }
+    let list = std.json.decode<Vec<FormSpec>>(payload) ?? return paragraph(mut p, "Worksheet catalog is unavailable.", true)
+    if s.worksheet == 0 || s.worksheet > list.len() { return sheet_index(mut p, s, list) }
+    let spec = list[s.worksheet - 1]
+    let slot = sheet_slot(s, spec)
+    if slot >= s.sheets.drafts.len() { return sheet_index(mut p, s, list) }
+    let d = s.sheets.drafts[slot]
+    let .Some(layout) = sheet_layout(spec, d) else {
+        paragraph(mut p, "Draft and form versions differ. Keep the original draft for review.", true)
+        full(mut p, "All worksheets", "sheet:back", 0)
+        return
+    }
+    let n = layout.sections.len()
+    let active = std.num.min(s.sheets.section, n)
+    let count = recorded_fields(d)
+    pair(mut p, "All worksheets", "sheet:back", "Review ($count)", "sheet:review")
+    heading(mut p, d.title)
+    paragraph(mut p, spec.sub, true)
+    let labels = layout.sections.clone()
+    labels.push("Review entries")
+    field(mut p, "Section    ${active + 1} / ${n + 1}", labels[active], "sheet:section", labels)
+    if active == n {
+        if count > 0 {
+            paragraph(mut p, sheet_text(layout, d), false)
+            paragraph(mut p, reconciliation(layout, d), true)
+            paragraph(mut p, sheet_review(layout, d), false)
+            paragraph(mut p, "Only entered details will be recorded. The timestamp is the entry time. Saving does not verify care, sign or submit anything.", true)
+            full(mut p, "Record worksheet excerpt", "sheet:record", 1)
+        } else {
+            paragraph(mut p, "Add an observation before recording. Drafts stay separate from the timeline.", true)
+        }
+        full(mut p, "Previous section", "sheet:prev", 0)
+    } else {
+        sheet_fields(mut p, d, layout, active)
+        if d.title == "Controlled substance reconciliation" && layout.sections[active] == "Witness & quantities" {
+            paragraph(mut p, reconciliation(layout, d), true)
+        }
+        let next = if active + 1 == n { "Review entries" } else { "Next section" }
+        if active == 0 { full(mut p, next, "sheet:next", 1) } else { pair(mut p, "Previous", "sheet:prev", next, "sheet:next") }
+        if active >= layout.base_count {
+            let label = if s.sheets.confirm == "drop" { "Confirm removal of this row" } else { "Remove this row" }
+            full(mut p, label, "sheet:drop", 3)
+        }
+    }
+    if !spec.rows.is_empty() {
+        heading(mut p, "Repeat observations")
+        for i in 0..spec.rows.len() {
+            full(mut p, "+   ${spec.rows[i].label}", "sheet:add:$i", 0)
+        }
+    }
+    if count > 0 || !d.extra.is_empty() {
+        let discard = if s.sheets.confirm == "clear" { "Confirm discard" } else { "Discard draft" }
+        full(mut p, discard, "sheet:clear", 3)
+    }
+}
+
+priv fn sheet_event(mut s: Desk, r: Request, mut f: Frame) {
+    if s.screen != "Operations" && s.screen != "Treatment" { return }
+    if r.act == "sheet:back" {
+        s.worksheet = 0
+        s.sheets.confirm = ""
+        f.reset = true
+        return
+    }
+    if r.act == "sheet:query" {
+        s.query = r.value.trim()
+        f.reset = true
+        return
+    }
+    let list = std.json.decode<Vec<FormSpec>>(r.payload) ?? return
+    let parts = r.act.split(":")
+    let i = if parts.len() == 3 { std.num.parse_u64(parts[2]) ?? std.u64.MAX } else { std.u64.MAX }
+    if r.act.starts_with("sheet:open:") && i < list.len() {
+        let form = list[i]
+        if sheet_slot(s, form) == s.sheets.drafts.len() {
+            s.sheets.drafts.push(SheetDraft {
+                area: s.screen.clone(), title: form.title.clone(), values: Vec.filled<str>(form.fields.len(), "")
+            })
+        }
+        s.worksheet = i + 1
+        s.sheets.section = 0
+        s.sheets.confirm = ""
+        f.reset = true
+        return
+    }
+    if s.worksheet == 0 || s.worksheet > list.len() { return }
+    let form = list[s.worksheet - 1]
+    let slot = sheet_slot(s, form)
+    if slot >= s.sheets.drafts.len() { return }
+    let d = s.sheets.drafts[slot].clone()
+    let .Some(layout) = sheet_layout(form, d) else { return }
+    let n = layout.sections.len()
+    let active = std.num.min(n, s.sheets.section)
+    let pending = s.sheets.confirm.clone()
+    s.sheets.confirm = ""
+    if r.act.starts_with("sheet:field:") && i < layout.entries.len() {
+        let value = r.value.trim()
+        let problem = sheet_error(layout.entries[i], value, r.now)
+        if !problem.is_empty() {
+            f.notice = "${layout.entries[i].label} · $problem"
+            return
+        }
+        s.sheets.drafts[slot].values[i] = move value
+        return
+    }
+    if r.act.starts_with("sheet:add:") && i < form.rows.len() {
+        if d.extra.len() >= 40 {
+            f.notice = "Record this excerpt before adding more rows."
+            return
+        }
+        s.sheets.drafts[slot].extra.push(i)
+        for _ in form.rows[i].fields { s.sheets.drafts[slot].values.push("") }
+        s.sheets.section = n
+        f.reset = true
+        return
+    }
+    if r.act == "sheet:drop" && active >= layout.base_count && active < n {
+        if pending != "drop" { s.sheets.confirm = "drop"; return }
+        let _ = s.sheets.drafts[slot].extra.try_remove(active - layout.base_count)
+        let values: Vec<str> = []
+        for j in 0..layout.position.len() {
+            if layout.position[j] != active { values.push(d.values[j].clone()) }
+        }
+        s.sheets.drafts[slot].values = move values
+        s.sheets.section = active - 1
+    } else if r.act == "sheet:clear" || r.act == "sheet:record" {
+        if r.act == "sheet:clear" {
+            if pending != "clear" { s.sheets.confirm = "clear"; return }
+            f.notice = "Draft discarded."
+        } else {
+            if active != n { s.sheets.section = n; f.reset = true; return }
+            if recorded_fields(d) == 0 { f.notice = "No observations entered."; return }
+            for j in 0..layout.entries.len() {
+                let reason = sheet_error(layout.entries[j], d.values[j], r.now)
+                if !reason.is_empty() {
+                    s.sheets.section = layout.position[j]
+                    f.notice = "${layout.entries[j].label} · $reason"
+                    f.reset = true
+                    return
+                }
+            }
+            let detail = sheet_text(layout, d)
+            let kind = "${s.screen} worksheet"
+            if chart.record(mut s.c, r.now, kind, "${d.title} · excerpt", detail) == 0 {
+                f.notice = "Unable to record. Draft retained. Check record size."
+                return
+            }
+            f.notice = "Worksheet excerpt recorded."
+        }
+        let _ = s.sheets.drafts.try_remove(slot)
+        s.worksheet = 0
+        s.sheets.section = 0
+    } else if r.act == "sheet:section" && r.index <= n {
+        s.sheets.section = r.index
+    } else if r.act == "sheet:prev" && active > 0 {
+        s.sheets.section = active - 1
+    } else if r.act == "sheet:next" && active < n {
+        s.sheets.section = active + 1
+    } else if r.act == "sheet:review" {
+        s.sheets.section = n
+    }
+    f.reset = true
+}
+
+test "UTC worksheet timestamps validate leap days and reject rollover" {
+    assert sheet_datetime("1970-01-01 00:00") == .Some(0)
+    assert sheet_datetime("2024-02-29T12:34:56") == .Some(1709210096000)
+    assert sheet_datetime("2023-02-29 09:43").is_none()
+    assert sheet_datetime("2100-02-29 09:43").is_none()
+    assert sheet_datetime("2026-03-01 24:00").is_none()
+    assert sheet_datetime("2026-03-01 22:65").is_none()
+    assert sheet_datetime("2026-04-31 09:00").is_none()
+    assert sheet_datetime("2026-01-01").is_none()
+}
+
+test "reconciliation is exact and needs four explicit observations" {
+    assert volume_delta(["0.3", "0.1", ".2", "0"]) == .Some("0")
+    assert volume_delta(["3.5", "2", ".10", "0.4"]) == .Some("1")
+    assert volume_delta(["1", "0.999999999999999999", "0", "0"]) == .Some("0.000000000000000001")
+    assert volume_delta(["1", "1.1", "0.12", "0"]) == .Some("-0.22")
+    assert volume_delta(["1", "1", "0", ""]).is_none()
+    assert volume_delta(["1", "-1", "0", "0"]).is_none()
+    assert volume_delta(["1", "1", "0", "1e1"]).is_none()
+}
+
+test "worksheet numerical and discrete validation keep the prior draft intact" {
+    let spec = SheetField { section: "Example", label: "Percent", kind: "number", opts: [], hint: "", low: "0", high: "100" }
+    assert sheet_error(spec, "100", 0).is_empty()
+    assert !sheet_error(spec, "101", 0).is_empty()
+    assert !sheet_error(spec, "3e2", 0).is_empty()
+    assert !sheet_error(spec, "+5", 0).is_empty()
+    spec.integer = true
+    assert !sheet_error(spec, "1.2", 0).is_empty()
+    assert sheet_error(spec, "1.0", 0).is_empty()
+    spec.positive = true
+    assert !sheet_error(spec, "0", 0).is_empty()
+    spec.kind = "select"
+    spec.opts = ["Yes", "No"]
+    assert !sheet_error(spec, "Other", 0).is_empty()
+    assert sheet_error(spec, "Yes", 0).is_empty()
+    spec.kind = "datetime-local"
+    assert !sheet_error(spec, "2025-01-01 10:00", 0).is_empty()
+}
+
+test "worksheet drafts are isolated and record only after review" {
+    let payload = r#"[{"title":"Example","sub":"Practice","fields":[{"section":"Main","label":"Status","kind":"select","opts":["Yes","No"],"hint":"","low":"","high":""}],"rows":[{"label":"Attempts","fields":[{"section":"Attempts","label":"Operator","kind":"text","opts":[],"hint":"","low":"","high":""}]}]}]"#
+    let s = Desk { screen: "Treatment" }
+    let f = Frame {}
+    let r = Request { state: "", act: "sheet:open:0", now: 10, width: 400, resource: "Treatment", payload: payload.clone(), value: "", index: 0 }
+    sheet_event(mut s, r, mut f)
+    assert s.worksheet == 1
+    let p = Page { width: 400, w: 368, x: 16 }
+    sheets(mut p, s, payload)
+    assert p.f.resource == "Treatment"
+    assert !p.f.nodes.is_empty()
+    r.act = "sheet:field:0"
+    r.value = "Yes"
+    sheet_event(mut s, r, mut f)
+    r.value = "Bad choice"
+    sheet_event(mut s, r, mut f)
+    assert s.sheets.drafts[0].values[0] == "Yes"
+    r.act = "sheet:add:0"
+    sheet_event(mut s, r, mut f)
+    r.act = "sheet:field:1"
+    r.value = "Practice"
+    sheet_event(mut s, r, mut f)
+    r.act = "sheet:add:0"
+    sheet_event(mut s, r, mut f)
+    assert s.sheets.drafts[0].extra.len() == 2
+    r.act = "sheet:drop"
+    sheet_event(mut s, r, mut f)
+    assert s.sheets.drafts[0].extra.len() == 2
+    sheet_event(mut s, r, mut f)
+    assert s.sheets.drafts[0].extra.len() == 1
+    go(mut s, "Operations")
+    r.act = "sheet:open:0"
+    sheet_event(mut s, r, mut f)
+    assert recorded_fields(s.sheets.drafts[1]) == 0
+    assert has_sheet_drafts(s)
+    go(mut s, "Treatment")
+    sheet_event(mut s, r, mut f)
+    assert recorded_fields(s.sheets.drafts[0]) == 2
+    r.act = "sheet:record"
+    sheet_event(mut s, r, mut f)
+    assert s.c.events.is_empty()
+    sheet_event(mut s, r, mut f)
+    assert s.c.events.len() == 1
+    assert s.c.events[0].detail.contains("Operator: Practice")
+    assert s.c.events[0].detail.contains("Status: Yes")
+    assert s.c.events[0].kind == "Treatment worksheet"
+    assert s.sheets.drafts.len() == 1
+    assert !has_sheet_drafts(s)
+}
+
+priv fn has_sheet_drafts(s: Desk) -> bool {
+    for d in s.sheets.drafts {
+        if recorded_fields(d) > 0 { return true }
+    }
+    false
+}
+
+priv fn worksheet_value(layout: SheetView, d: SheetDraft, key: str) -> str {
+    for i in 0..layout.entries.len() {
+        if layout.entries[i].label == key { return d.values[i].clone() }
+    }
+    ""
+}
+
+// A subset of v59 policy-variance.mjs documentation prompts. Missing fields
+// never become affirmative observations or attestations in the saved text.
+priv fn sheet_review(layout: SheetView, d: SheetDraft) -> str {
+    if d.title != "Controlled substance reconciliation" && d.title != "Policy variance / medical control" { return "" }
+    let required: Vec<str> = []
+    let issues: Vec<str> = []
+    if d.title == "Policy variance / medical control" {
+        required = ["Situation", "Action status", "Medical control status", "Brief factual account / rationale", "Policy / protocol and section"]
+        let situation = worksheet_value(layout, d, "Situation")
+        let status = worksheet_value(layout, d, "Action status")
+        let control = worksheet_value(layout, d, "Medical control status")
+        let extraordinary = situation == "Physician-directed extraordinary care"
+        let unfulfilled = situation == "Order cannot be carried out"
+        let actual = status == "Performed" || status == "Modified" || status == "Stopped"
+        if extraordinary || unfulfilled || control == "Advice received" || control == "Specific order received" {
+            for key in ["Ordering / consulting physician", "Exact order / advice received", "Order / advice time"] {
+                required.push(key.clone())
+            }
+        }
+        if extraordinary {
+            for key in ["Not addressed elsewhere in protocols", "Best interest of patient agreement", "Provider capability", "Scope / credential verification"] {
+                required.push(key.clone())
+            }
+            if control != "Specific order received" { issues.push("A specific order is undocumented.") }
+        }
+        if unfulfilled {
+            required.push("Reason order could not be carried out")
+            required.push("Ordering physician notified of unfulfilled order")
+            if worksheet_value(layout, d, "Ordering physician notified of unfulfilled order") == "Notified" {
+                required.push("Unfulfilled order notification time")
+            }
+        }
+        if actual {
+            for key in ["Actual action time", "Acting clinician / role", "Action actually taken", "Patient response / observed findings"] {
+                required.push(key.clone())
+            }
+        }
+        if (extraordinary && actual) || unfulfilled {
+            required.push("Provider OEMSTS notification")
+            required.push("Care record made available to OEMSTS")
+            required.push("QI referral status")
+            if extraordinary && actual { required.push("Physician OEMSTS notification") }
+        }
+    } else {
+        required = ["Medication / product", "Waste status"]
+        let status = worksheet_value(layout, d, "Waste status")
+        let completed = status == "Completed"
+        let empty = status == "No remainder to waste"
+        if completed || empty {
+            for key in ["Administering provider", "Available vial volume (mL)", "Administered volume (mL)", "Remaining / waste volume (mL)", "Other accounted volume (mL)", "ePCR administration documentation", "Approved controlled-substance tracking entry"] {
+                required.push(key.clone())
+            }
+        }
+        if completed {
+            for key in ["Witness presence", "Witness name", "Witness role", "Volume comparison result", "Vial presented to witness", "Remainder drawn or syringe volume compared in person", "Actual waste time", "Waste location / disposal device", "Transfer of care time", "Approved medication disposal container", "Witness signature in ePCR"] {
+                required.push(key.clone())
+            }
+            let waste = sheet_datetime(worksheet_value(layout, d, "Actual waste time"))
+            if waste is .Some(t) {
+                let transfer = sheet_datetime(worksheet_value(layout, d, "Transfer of care time")) ?? 0
+                let cleared = sheet_datetime(worksheet_value(layout, d, "Facility clear time")) ?? std.u64.MAX
+                if t < transfer || t > cleared {
+                    issues.push("Review waste timing against transfer and facility clear.")
+                    required.push("Timing / transaction exceptions")
+                }
+            }
+        }
+        if empty && (std.num.parse_f64(worksheet_value(layout, d, "Remaining / waste volume (mL)")) ?? 0.0) > 0.0 {
+            issues.push("A nonzero remainder conflicts with the selected waste status.")
+        }
+        if (std.num.parse_f64(worksheet_value(layout, d, "Other accounted volume (mL)")) ?? 0.0) > 0.0 {
+            required.push("Other volume / reconciliation explanation")
+        }
+        let delta = worksheet_delta(layout, d)
+        if (delta ?? "0") != "0" || status == "Stopped because of concern" || worksheet_value(layout, d, "Volume comparison result") == "Discrepancy identified" {
+            for key in ["Brief factual account / concern", "Transaction response", "Clinical department review", "Operations department review", "Operations supervisor notification", "Medical Director notification", "Clinical Manager notification", "Operations Manager notification"] {
+                required.push(key.clone())
+            }
+        }
+    }
+    for i in 0..layout.entries.len() {
+        let key = layout.entries[i].label
+        if key.ends_with("notification") && d.values[i] == "Notified" { required.push("$key time") }
+        if d.values[i] == "Not required per documented policy" && !required.contains("Follow-up exception / policy basis") {
+            required.push("Follow-up exception / policy basis")
+        }
+    }
+    let missing: Vec<str> = []
+    for label in required {
+        if worksheet_value(layout, d, label).is_empty() { missing.push(label.clone()) }
+    }
+    if !missing.is_empty() { issues.push("Review omitted items · ${std.text.join(missing, " / ")}") }
+    std.text.join(issues, "\n")
+}

@@ -1,0 +1,43 @@
+namespace chart
+
+/// The run clock starts only on an explicit action. It is independent of the
+/// wall clock, clinical countdowns and the moment the case was opened.
+pub fn run_timing(c: Chart, now: u64) -> Timing {
+    let out = Timing {}
+    let since: u64 = 0
+    for e in effective(c) {
+        if e.kind == "Run timer started" || e.kind == "Run timer resumed" {
+            if !out.running {
+                since = e.t
+                out.running = true
+                out.started = true
+            }
+        } else if (e.kind == "Run timer stopped" || e.kind == "Run closed") && out.running {
+            out.elapsed += e.t - since
+            out.running = false
+        }
+    }
+    if out.running && now > since { out.elapsed += now - since }
+    out
+}
+
+pub fn toggle_timer(mut c: Chart, now: u64) -> bool {
+    let status = run_timing(c, now)
+    let name = if status.running { "Run timer stopped" } else if status.started {
+        "Run timer resumed"
+    } else { "Run timer started" }
+    let _ = record(mut c, now, name, name, "")
+    run_timing(c, now).running
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn duration(ms: u64) -> str {
+    let s = ms / 1000
+    "${two(s / 60)}:${two(s % 60)}"
+}
+
+pub fn clock_utc(ms: u64) -> str {
+    let s = ms / 1000
+    "${two((s / 3600) % 24)}:${two((s / 60) % 60)}:${two(s % 60)}"
+}

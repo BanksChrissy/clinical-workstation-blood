@@ -1,0 +1,80 @@
+namespace chart
+
+/// A blank string always means that the observation was not documented.
+/// Values stay in their original units and never acquire inferred defaults.
+@derive(std.Json, Eq)
+pub struct Vitals {
+    pub hr: str = ""
+    pub sbp: str = ""
+    pub dbp: str = ""
+    pub spo2: str = ""
+    pub rr: str = ""
+    pub etco2: str = ""
+    pub temp: str = ""
+    pub pain: str = ""
+    pub glucose: str = ""
+    pub glucose_unit: str = ""
+    pub map: str = ""
+    pub flow: str = ""
+    pub refill: str = ""
+    pub eye: str = ""
+    pub verbal: str = ""
+    pub motor: str = ""
+    pub rass: str = ""
+    pub nihss: str = ""
+    pub race: str = ""
+    pub oxygen: str = ""
+    pub notes: str = ""
+}
+
+/// Raw audit rows use id = one-based insertion order. A revision points to the
+/// original id. Its observation time t is independent of its entry time entered.
+@derive(std.Json, Eq)
+pub struct Event {
+    pub id: u64 = 0
+    pub t: u64 = 0
+    pub entered: u64 = 0
+    pub kind: str = ""
+    pub label: str = ""
+    pub detail: str = ""
+    pub vitals: Vitals = Vitals {}
+    pub target: u64 = 0
+    pub voided: bool = false
+    pub undo_of: u64 = 0
+    pub pending: bool = false
+    pub reason: str = ""
+    pub author: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Chart {
+    pub opened: u64 = 0
+    pub title: str = ""
+    pub age: str = ""
+    pub sex: str = ""
+    pub weight: str = ""
+    pub complaint: str = ""
+    pub history: str = ""
+    pub allergies: str = ""
+    pub medications: str = ""
+    pub recorder: str = ""
+    pub mode: str = ""
+    pub source_v59: str = ""
+    pub events: Vec<Event> = []
+}
+
+@derive(Copy, Eq)
+pub struct Timing {
+    pub started: bool = false
+    pub running: bool = false
+    pub elapsed: u64 = 0
+}
+
+pub fn fresh(now: u64) -> Chart { Chart { opened: now } }
+
+pub fn has_content(c: Chart) -> bool {
+    !c.recorder.trim().is_empty() || (!c.mode.is_empty() && c.mode != "Unspecified") ||
+    !c.source_v59.is_empty() || !c.events.is_empty() || !c.title.trim().is_empty() || !c.age.trim().is_empty() ||
+    !c.sex.trim().is_empty() || !c.weight.trim().is_empty() || !c.complaint.trim().is_empty() ||
+    !c.history.trim().is_empty() || !c.allergies.trim().is_empty() || !c.medications.trim().is_empty()
+}

@@ -1,0 +1,79 @@
+namespace reason
+
+priv fn race(selections: str) -> Result { evaluate(0, selections, "", "20", true, true) }
+priv fn bnp_report(value: str) -> Result { evaluate(1, "01", value, "20", true, true) }
+
+priv fn close(x: f64, y: f64) -> bool { x - y < 0.0000000001 && y - x < 0.0000000001 }
+
+test "v59 RACE threshold and single-test posterior" {
+    let high = race("132221")
+    let low = race("132211")
+    assert high.complete && high.applicable
+    assert high.label == "RACE 5 / 9"
+    assert high.score == .Some(5)
+    assert close(high.posterior ?? -1.0, 39.90610328638498)
+    assert close(high.likelihood ?? -1.0, 2.65625)
+    assert low.score == .Some(4)
+    assert close(low.posterior ?? -1.0, 5.226480836236934)
+    assert close(low.likelihood ?? -1.0, 0.15 / 0.68)
+}
+
+test "single active cortical branch, unresolved side and motor contradiction" {
+    assert race("1111113").score == .Some(0)
+    assert race("2111113").score == .Some(2)
+    assert race("3111113").score == .Some(0)
+    for row in ["3112113", "3121111", "4111111", "0111111", "211111", "1441111", "1111100"] {
+        assert !race(row).complete
+        assert !race(row).applicable
+    }
+}
+
+test "BNP positive and negative with required availability" {
+    let high = bnp_report("100")
+    let low = bnp_report("99.9")
+    assert close(high.posterior ?? 0.0, 48.38709677419355)
+    assert close(high.likelihood ?? 0.0, 3.75)
+    assert close(low.posterior ?? 0.0, 3.184713375796178)
+    assert close(low.likelihood ?? 0.0, 0.10 / 0.76)
+    assert evaluate(1, "02", "0", "20", true, true).applicable
+    assert !evaluate(1, "03", "100", "20", true, true).applicable
+    for value in ["-1", "", "1e2", ".1.0", ".", "100 pg/mL", ">100", "NaN", "BNP 100"] {
+        assert !bnp_report(value).applicable
+    }
+}
+
+test "posterior requires an explicit adult context and valid prior" {
+    for value in ["-1", "0", "", "1e1", "100", "101", "NaN", "20%"] {
+        assert !evaluate(0, "111111", "", value, true, true).applicable
+    }
+    assert !evaluate(0, "111111", "", "20", true, false).applicable
+    assert !evaluate(0, "111111", "", "20", false, true).applicable
+    assert !evaluate(1, "02", "50", "20", false, true).applicable
+    assert !evaluate(1, "01", "50", "20", true, false).applicable
+    assert evaluate(1, "01", ".50", "20.", true, true).applicable
+    assert evaluate(1, "01", "10", ".5", true, true).applicable
+    assert !evaluate(99, "01", "100", "20", true, true).applicable
+}
+
+test "all score ranges, no numeric contribution from missing or untestable observations" {
+    assert evaluate(2, "111111111111111", "", "", false, false).score == .Some(0)
+    assert evaluate(2, "433344555533433", "", "", false, false).score == .Some(42)
+    assert !evaluate(2, "433344655533433", "", "", false, false).complete
+    assert evaluate(3, "133333", "", "", false, false).score == .Some(10)
+    assert evaluate(3, "111111", "", "", false, false).score == .Some(0)
+    assert !evaluate(3, "111110", "", "", false, false).complete
+    assert evaluate(4, "111", "", "", false, false).score == .Some(15)
+    assert evaluate(4, "456", "", "", false, false).score == .Some(3)
+    assert !evaluate(4, "567", "", "", false, false).complete
+    assert evaluate(5, "1", "", "", false, false).score == .Some(4)
+    assert evaluate(5, "A", "", "", false, false).score == .Some(-5)
+    assert !evaluate(5, "B", "", "", false, false).complete
+}
+
+test "editing indexes in selection strings" {
+    assert choose("", 3, 10) == "000A"
+    assert choose("000A", 1, 11) == "0B0A"
+    assert picked("0B0A", 1) == 11
+    assert picked("0B0A", 3) == 10
+    assert picked("0B0A", 5) == 0
+}

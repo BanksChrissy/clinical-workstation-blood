@@ -1,0 +1,223 @@
+namespace chart
+
+test "a new run has neither a timer nor any invented findings" {
+    let c = fresh(987)
+    assert !has_content(c)
+    assert effective(c).is_empty()
+    assert latest_vitals(c).is_none()
+    assert !run_timing(c, 1000).started
+    assert !undo(mut c, 1001)
+    assert handoff(c) == "No encounter details recorded."
+    assert restore(backup(c)) == .Some(c.clone())
+}
+
+test "amendments, time moves, void and repeated undo maintain a full audit" {
+    let c = fresh(0)
+    let a = record(mut c, 900, "Note", "First", "original")
+    let b = record(mut c, 810, "Note", "Second", "other")
+    assert effective(c)[0].id == b
+    assert amend(mut c, a, 1000, "New", "corrected")
+    assert retime(mut c, a, 1010, 800)
+    assert effective(c)[0].label == "New"
+    assert effective(c)[0].t == 800
+    assert effective(c)[0].id == a
+    assert c.events[0].detail == "original"
+    assert void_event(mut c, a, 1020)
+    assert lookup(c, a).is_none()
+    assert !amend(mut c, a, 1030, "X", "Y")
+    assert effective(c).len() == 1
+    assert undo(mut c, 1040)
+    assert effective(c)[0].id == a
+    assert undo(mut c, 1050)
+    assert effective(c)[1].t == 900
+    assert effective(c)[1].detail == "corrected"
+    assert undo(mut c, 1060)
+    assert effective(c)[1].label == "First"
+    assert undo(mut c, 1070)
+    assert undo(mut c, 1080)
+    assert !undo(mut c, 1090)
+    assert effective(c).is_empty()
+    assert c.events.len() == 10
+    assert revisions(c, a).len() == 8
+    assert valid(c)
+    assert restore(backup(c)) == .Some(c.clone())
+}
+
+test "undo then record produces a new branch without reusing old ids" {
+    let c = fresh(0)
+    let a = record(mut c, 100, "Note", "ABC", "1")
+    assert amend(mut c, a, 110, "ABC", "2")
+    assert undo(mut c, 120)
+    assert amend(mut c, a, 130, "ABC", "3")
+    assert effective(c)[0].detail == "3"
+    assert undo(mut c, 140)
+    assert effective(c)[0].detail == "1"
+    assert undo(mut c, 150)
+    assert effective(c).is_empty()
+    assert record(mut c, 160, "Note", "Later", "4") == 7
+    assert valid(c)
+}
+
+test "clock ignores duplicate start and stop and respects closure and running intervals" {
+    let c = fresh(1)
+    assert toggle_timer(mut c, 2000)
+    let _ = record(mut c, 2100, "Run timer started", "Start again", "")
+    assert run_timing(c, 1000).elapsed == 0
+    assert !toggle_timer(mut c, 3300)
+    let _ = record(mut c, 3400, "Run timer stopped", "Repeated", "")
+    assert run_timing(c, 4000).elapsed == 1300
+    assert toggle_timer(mut c, 4500)
+    assert run_timing(c, 4900).elapsed == 1700
+    let _ = record(mut c, 5000, "Run closed", "Closed", "")
+    assert !run_timing(c, 5100).running
+    assert run_timing(c, 6000).elapsed == 1800
+    assert duration(61001) == "01:01"
+    assert duration(7200000) == "120:00"
+    assert clock_utc(86400000 + 60000) == "00:01:00"
+}
+
+test "serial vitals never merge partial observations" {
+    let c = fresh(0)
+    let a = record_vitals(mut c, 120, Vitals { hr: "90", sbp: "122", dbp: "91", rr: "13" })
+    let b = record_vitals(mut c, 310, Vitals { hr: "78" })
+    assert a != 0 && b != 0
+    let v = latest_vitals(c) ?? Vitals {}
+    assert v.hr == "78"
+    assert v.sbp.is_empty()
+    assert serial_vitals(c).len() == 2
+    assert !amend(mut c, b, 420, "Text", "bad")
+    assert !amend_vitals(mut c, b, 420, Vitals { spo2: "101" })
+    assert amend_vitals(mut c, b, 450, Vitals { spo2: "98" })
+    assert serial_vitals(c)[1].detail == "SpO2 98%"
+    assert handoff(c).contains("SpO2 98%")
+    assert !handoff(c).contains("122")
+    assert void_event(mut c, b, 460)
+    assert handoff(c).contains("122/91")
+    assert valid(c)
+}
+
+test "decimal grammar and explicit measurement bounds follow the workstation" {
+    assert !vital_error(Vitals {}).is_empty()
+    assert !vital_error(Vitals { notes: "  " }).is_empty()
+    assert vital_error(Vitals { hr: "0", spo2: "100", pain: "10", temp: "-3.5" }).is_empty()
+    assert !vital_error(Vitals { sbp: "83", dbp: "88" }).is_empty()
+    assert !vital_error(Vitals { pain: "10.5" }).is_empty()
+    assert !vital_error(Vitals { spo2: "100.01" }).is_empty()
+    assert vital_error(Vitals { pain: ".5" }).is_empty()
+    assert vital_error(Vitals { refill: "2." }).is_empty()
+    for bad in ["1e3", "0x10", "-1", "5 mg", ".", "NaN", "Infinity", "1.3.4", " ", "+5"] {
+        assert !vital_error(Vitals { hr: bad.clone() }).is_empty()
+    }
+}
+
+test "blood glucose needs explicit units and preserves meter limits" {
+    assert !vital_error(Vitals { glucose: "90" }).is_empty()
+    assert !vital_error(Vitals { glucose: "90", glucose_unit: "g/L" }).is_empty()
+    let low = Vitals { glucose: "lo", glucose_unit: "mmol/L" }
+    assert vital_error(low).is_empty()
+    assert vital_summary(low) == "Glucose LO mmol/L"
+    assert vital_error(Vitals { glucose: "111.0", glucose_unit: "mg/dL" }).is_empty()
+}
+
+test "incomplete or untestable GCS has no computed total and scores are bounded" {
+    assert gcs_total(Vitals { eye: "4", motor: "6" }).is_none()
+    assert gcs_total(Vitals { eye: "4", verbal: "NT", motor: "6" }).is_none()
+    assert gcs_total(Vitals { eye: "4", verbal: "5", motor: "6" }) == .Some(15)
+    assert vital_error(Vitals { nihss: "42", race: "9", rass: "-5" }).is_empty()
+    assert !vital_error(Vitals { nihss: "43" }).is_empty()
+    assert !vital_error(Vitals { race: "10" }).is_empty()
+    assert !vital_error(Vitals { rass: "+5" }).is_empty()
+    assert !vital_error(Vitals { eye: "5" }).is_empty()
+}
+
+test "unfinished items require an explicit review reason and remain in the timeline" {
+    let c = fresh(100)
+    c.recorder = "XY"
+    let a = record_at(mut c, 0, 100, "Lab / investigation", "Test", "Requested", true)
+    assert pending_items(c).len() == 1
+    assert handoff(c).contains("[incomplete]")
+    assert !resolve(mut c, a, 430, "")
+    assert resolve(mut c, a, 450, "Cancelled")
+    assert pending_items(c).is_empty()
+    assert revisions(c, a)[1].reason == "Cancelled"
+    assert handoff(c).contains("[XY]")
+    assert undo(mut c, 500)
+    assert pending_items(c).len() == 1
+    assert valid(c)
+}
+
+test "backup round trip retains Unicode, quoted text, newlines and audit history" {
+    let c = fresh(1700000000000)
+    c.title = "Practice run · 01"
+    c.complaint = "A \"quoted\" phrase\nnext line"
+    c.history = "Test — αβγ"
+    let id = record(mut c, 1700000000500, "Narrative", "Summary", "Initial")
+    assert amend(mut c, id, 1700000001500, "Summary", "Reviewed")
+    let _ = record_vitals(mut c, 1700000004500, Vitals { temp: "37.5" })
+    let saved = backup(c)
+    assert !saved.is_empty()
+    assert restore(saved) == .Some(c.clone())
+    assert handoff(c).contains("Reviewed")
+    assert !handoff(c).contains("Initial")
+    assert restore(saved.replace("clinical-workstation-blood", "resus-record-backup")).is_none()
+    assert restore(saved.replace("37.5", "wrong")).is_none()
+    assert restore("garbage").is_none()
+    assert restore("{}").is_none()
+}
+
+test "invalid states never replace a good checkpoint" {
+    let c = fresh(0)
+    assert record(mut c, 2, "", "No kind", "") == 0
+    assert record(mut c, 2, "Vitals", "Unstructured", "fake") == 0
+    assert record(mut c, 2, "Note", "   ", "") == 0
+    assert record(mut c, 2, "Note", "Hello", "") == 1
+    assert record(mut c, 3, "Note", "Other", "") == 2
+    assert !retime(mut c, 2, 5, std.u64.MAX)
+    assert !void_event(mut c, 99, 7)
+    c.events[1].id = 1
+    assert !valid(c)
+    assert backup(c).is_empty()
+    c.events[1].id = 2
+    c.events[1].target = 3
+    assert !valid(c)
+    c.events[1].target = 1
+    c.events[1].undo_of = 2
+    assert !valid(c)
+}
+
+test "observation ties sort by original entry time before the id" {
+    let c = fresh(1)
+    let a = record_at(mut c, 100, 220, "Note", "A", "", false)
+    let b = record_at(mut c, 100, 110, "Note", "B", "", false)
+    assert amend(mut c, b, 1000, "Revised B", "")
+    assert effective(c)[0].id == b
+    assert effective(c)[1].id == a
+    assert revisions(c, b)[1].entered == 1000
+}
+
+/// Stateful mixed histories stress the validation and replay invariants.
+test "editing sequences remain recoverable and preserve visible ids" (seed: u64, mut t: std.Tape) {
+    let c = fresh(seed)
+    for i in 1..=45 {
+        let n = t.pick(6)
+        let id = t.pick(c.events.len() + 1)
+        if n == 0 {
+            let _ = undo(mut c, i)
+        } else if n == 1 {
+            let _ = amend(mut c, id, i, "Edit $i", "Example")
+        } else if n == 2 {
+            let _ = void_event(mut c, id, i)
+        } else if n == 3 {
+            let _ = retime(mut c, id, i, t.pick(40))
+        } else {
+            let _ = record(mut c, i, "Note", "Observation $i", "")
+        }
+    }
+    assert valid(c)
+    assert restore(backup(c)) == .Some(c.clone())
+    let rows = effective(c)
+    for i in 0..rows.len() {
+        if i > 0 { assert rows[i - 1].t <= rows[i].t }
+        assert c.events[rows[i].id - 1].target == 0
+    }
+}

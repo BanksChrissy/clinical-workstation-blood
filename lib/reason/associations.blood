@@ -1,0 +1,170 @@
+namespace reason
+
+// A qualitative match is a reference chapter to review. The count is the
+// number of distinct positive associations, never a probability or a score.
+pub struct Candidate {
+    pub id: str
+    pub title: str
+    pub count: u64
+    pub details: str
+    pub supporting: Vec<str>
+    pub opposing: Vec<str>
+    pub uncertain: Vec<str>
+    pub missing: Vec<str>
+    pub contextual: bool
+    priv order: u64
+}
+
+pub fn gates() -> Vec<str> { gate_titles() }
+
+pub fn findings(gate: u64) -> Vec<str> {
+    let names = finding_titles()
+    let out: Vec<str> = []
+    for i in gate_numbers(gate) { out.push(names[i].clone()) }
+    out
+}
+
+pub fn summary(gate: u64, states: str) -> str {
+    let rows = findings(gate)
+    let notes: Vec<str> = []
+    for i in 0..rows.len() {
+        let status = match picked(states, i) {
+            1 => "Present", 2 => "Observed absent", 3 => "Uncertain", _ => ""
+        }
+        if !status.is_empty() { notes.push("$status: ${rows[i]}") }
+    }
+    std.text.join(notes, " · ")
+}
+
+priv fn detail(lines: Vec<str>, heading: str) -> str {
+    if lines.is_empty() { return "" }
+    let list = std.text.join(lines, ", ")
+    "$heading: $list."
+}
+
+// Combine one or more presentation snapshots, deduplicating overlapping
+// evidence by finding ID. Later explicit snapshots replace earlier choices
+// within the same scope. Blank observations remain unknown.
+pub struct Snapshot {
+    pub gate: u64
+    pub states: str
+}
+
+pub fn review(gate: u64, states: str, adult: bool) -> Vec<Candidate> {
+    review_all([Snapshot { gate, states: states.clone() }], adult)
+}
+
+pub fn review_all(snapshots: Vec<Snapshot>, adult: bool) -> Vec<Candidate> {
+    let context_ids: Set<str> = Set.new()
+    let names = finding_titles()
+    let status = Vec.filled<u64>(names.len(), 0)
+    for snapshot in snapshots {
+        for chapter in gate_refs(snapshot.gate).split(",") {
+            if !chapter.is_empty() { context_ids.insert(chapter.clone()) }
+        }
+        let numbers = gate_numbers(snapshot.gate)
+        for n in 0..numbers.len() {
+            status[numbers[n]] = picked(snapshot.states, n)
+        }
+    }
+    let shortlisted = context_ids.clone()
+    let refs = finding_refs()
+    for n in 0..status.len() {
+        if status[n] == 1 {
+            for id in refs[n].split(",") { shortlisted.insert(id.clone()) }
+        }
+    }
+
+    let result: Vec<Candidate> = []
+    let rows = chapter_rows()
+    for index in 0..rows.len() {
+        let row = rows[index]
+        let id = row[0..3]
+        if !shortlisted.contains(id) || (adult && (id == "045" || id == "077")) { continue }
+        let columns = row.split("|")
+        let supporting: Vec<str> = []
+        let opposing: Vec<str> = []
+        let uncertain: Vec<str> = []
+        let missing: Vec<str> = []
+        for ref in columns[2].split(",") {
+            let n = std.num.parse_u64(ref) ?? names.len()
+            if n >= names.len() { continue }
+            match status[n] {
+                1 => supporting.push(names[n].clone()),
+                2 => opposing.push(names[n].clone()),
+                3 => uncertain.push(names[n].clone()),
+                _ => missing.push(names[n].clone())
+            }
+        }
+        let count = supporting.len()
+        let lines: Vec<str> = []
+        if count == 0 { lines.push("Presentation context only.") }
+        if count > 0 { lines.push(detail(supporting, "Present")) }
+        if !opposing.is_empty() { lines.push(detail(opposing, "Absent (does not exclude)")) }
+        if !uncertain.is_empty() { lines.push(detail(uncertain, "Uncertain")) }
+        if !missing.is_empty() { lines.push(detail(missing, "Not assessed")) }
+        result.push(Candidate {
+            id: id.clone(),
+            title: columns[1].clone(),
+            count,
+            details: std.text.join(lines, " "),
+            supporting,
+            opposing,
+            uncertain,
+            missing,
+            contextual: context_ids.contains(id),
+            order: index
+        })
+    }
+    // Chapter table is in source locale order. Preserve it for equal counts.
+    result.sort_by { left, right =>
+        if left.count == right.count { left.order.cmp(right.order) }
+        else { right.count.cmp(left.count) }
+    }
+    result
+}
+
+// Several presentations share one finding (e.g. fever). Keep an answer in
+// the gate where it was explicitly entered; display that same observation in
+// every linked gate without silently selecting extra presentation contexts.
+pub fn current(marks: Vec<str>, gate: u64) -> str {
+    let target_ids = gate_numbers(gate)
+    if gate >= marks.len() || target_ids.is_empty() { return "" }
+    let state = marks[gate].clone()
+    for source in 0..marks.len() {
+        if source == gate || marks[source].is_empty() { continue }
+        let ids = gate_numbers(source)
+        for j in 0..ids.len() {
+            let value = picked(marks[source], j)
+            if value == 0 || value > 3 { continue }
+            for k in 0..target_ids.len() {
+                if ids[j] == target_ids[k] && picked(state, k) == 0 {
+                    state = choose(state, k, value)
+                }
+            }
+        }
+    }
+    state
+}
+
+pub fn mark(mut marks: Vec<str>, gate: u64, index: u64, choice: u64) {
+    let target = gate_numbers(gate)
+    if gate >= marks.len() || index >= target.len() || choice > 3 { return }
+    let finding_id = target[index]
+    for i in 0..marks.len() {
+        if i != gate && marks[i].is_empty() { continue }
+        let ids = gate_numbers(i)
+        for j in 0..ids.len() {
+            if ids[j] == finding_id && (i == gate || picked(marks[i], j) != 0) {
+                let changed = choose(marks[i], j, choice)
+                marks[i] = move changed
+            }
+        }
+    }
+}
+
+pub fn clear(mut marks: Vec<str>, gate: u64) {
+    if gate >= marks.len() { return }
+    for i in 0..gate_numbers(gate).len() { mark(mut marks, gate, i, 0) }
+    marks[gate] = ""
+}

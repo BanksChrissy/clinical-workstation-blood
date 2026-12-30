@@ -1,0 +1,29 @@
+CLINICAL WORKSTATION  /  BLOOD
+Linux desktop build · Fictional training cases only
+
+Extract the whole ZIP. Open a terminal in this folder and run
+
+    sh launch.sh
+
+This starts a temporary demo. The Blood library and offline collections
+are already built. A browser, compiler and Node.js are unnecessary.
+
+If you need Qt, use Python 3.10–3.13 with venv and pip. Install once using
+
+    python3 -m venv .venv
+    .venv/bin/python -m pip install PySide6-Essentials==6.9.2
+
+Then run sh launch.sh again. A graphical desktop and the system libraries
+for Qt's display plugin are required. Tested on Debian 13 x86-64 offscreen.
+
+To keep fictional cases locally between launches, run
+
+    sh launch.sh --data-dir ./simulation-data
+
+Use Cases to start fresh, switch between saved records, export JSON or
+toggle dark mode. Recorded entries go into the archive when you switch.
+Finish drafts before changing cases. Saves and exports are unencrypted.
+Do not use for clinical decisions or enter patient or employer data.
+
+Build instructions, source and limitations are in the private repository
+https://github.com/BanksChrissy/clinical-workstation-blood

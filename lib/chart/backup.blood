@@ -1,0 +1,80 @@
+namespace chart
+
+/// A separate format avoids interpreting v59's free-form JS state as Blood
+/// records. The envelope is required even for an intentionally empty chart.
+@derive(std.Json)
+priv struct Envelope {
+    format: str
+    version: u64
+    state: Chart
+}
+
+priv fn valid_headers(c: Chart) -> bool {
+    valid_time(c.opened) && c.title.len() <= 4096 && c.age.len() <= 80 &&
+    c.sex.len() <= 80 && c.weight.len() <= 80 && c.complaint.len() <= 65536 &&
+    c.history.len() <= 65536 && c.medications.len() <= 65536 &&
+    c.allergies.len() <= 65536 && c.recorder.len() <= 1000 && c.mode.len() <= 80 &&
+    c.source_v59.len() <= 25 * 1024 * 1024 && c.events.len() <= 10000
+}
+
+priv fn snapshot_equal(a: Event, b: Event) -> bool {
+    a.kind == b.kind && a.label == b.label && a.t == b.t &&
+    a.detail == b.detail && a.pending == b.pending && a.vitals == b.vitals
+}
+
+/// Validate references as a single pass over the immutable action stream.
+/// Each reversible action remembers its predecessor within its own chain.
+pub fn valid(c: Chart) -> bool {
+    if !valid_headers(c) { return false }
+    let latest: Vec<u64> = []
+    let predecessors: Vec<u64> = []
+    let stack: Vec<u64> = []
+    for i in 0..c.events.len() {
+        let e = c.events[i]
+        if e.id != i + 1 || !valid_row(e) || e.kind == "Correction" { return false }
+        if e.kind == "Vitals" {
+            if !vital_error(e.vitals).is_empty() || e.detail != vital_summary(e.vitals) { return false }
+        } else if e.vitals != (Vitals {}) { return false }
+        latest.push(0)
+        let root = original(e)
+        if e.target == 0 {
+            if e.undo_of != 0 || e.voided { return false }
+        } else if root > i || c.events[root - 1].target != 0 || c.events[root - 1].kind != e.kind {
+            return false
+        }
+        let last = latest[root - 1]
+        predecessors.push(last)
+        if e.undo_of == 0 {
+            if last != 0 && c.events[last - 1].voided && c.source_v59.is_empty() { return false }
+            if e.voided && !snapshot_equal(c.events[last - 1], e) { return false }
+            stack.push(e.id)
+        } else {
+            if (stack.pop() ?? 0) != e.undo_of || original(c.events[e.undo_of - 1]) != root {
+                return false
+            }
+            let before = predecessors[e.undo_of - 1]
+            let source = if before == 0 { root } else { before }
+            if !snapshot_equal(c.events[source - 1], e) || e.voided != (before == 0 || c.events[source - 1].voided) { return false }
+        }
+        latest[root - 1] = e.id
+    }
+    true
+}
+
+/// Returns an empty string on validation or size failure. Hosts should retain
+/// the previous good checkpoint if no backup could be produced.
+pub fn backup(c: Chart) -> str {
+    if !valid(c) { return "" }
+    let out = std.json.encode(Envelope { format: "clinical-workstation-blood", version: 1, state: c.clone() })
+    if out.len() > 25 * 1024 * 1024 { return "" }
+    out
+}
+
+pub fn restore(text: str) -> Option<Chart> {
+    if text.is_empty() || text.len() > 25 * 1024 * 1024 { return .None }
+    let source = std.json.decode<Envelope>(text) ?? return .None
+    if source.format != "clinical-workstation-blood" || source.version != 1 || !valid(source.state) {
+        return .None
+    }
+    .Some(move source.state)
+}

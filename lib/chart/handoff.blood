@@ -1,0 +1,53 @@
+namespace chart
+
+pub fn summary(c: Chart) -> str {
+    let parts: Vec<str> = []
+    field(mut parts, "", c.title, "")
+    field(mut parts, "Age ", c.age, "")
+    field(mut parts, "", c.sex, "")
+    field(mut parts, "", c.weight, " kg")
+    field(mut parts, "", c.complaint, "")
+    std.text.join(parts, " · ")
+}
+
+priv fn latest_only(kind: str) -> bool {
+    kind == "Patient history" || kind == "Primary survey" || kind == "Vitals" ||
+    kind == "Clinical reassessment" || kind == "Handoff / closure" || kind == "Narrative" ||
+    kind == "Handoff summary"
+}
+
+pub fn timer_event(kind: str) -> bool {
+    kind == "Run timer started" || kind == "Run timer resumed" || kind == "Run timer stopped"
+}
+
+/// An editable downstream summary can quote the row number. The source log
+/// retains the original values and corrections, including voided measurements.
+pub fn handoff(c: Chart) -> str {
+    let lines: Vec<str> = []
+    let top = summary(c)
+    if !c.source_v59.is_empty() {
+        lines.push("Imported v59 case. Check the retained source for drafts and structured details.")
+    }
+    if !top.is_empty() { lines.push(move top) }
+    field(mut lines, "History: ", c.history, "")
+    field(mut lines, "Allergies: ", c.allergies, "")
+    field(mut lines, "Medications: ", c.medications, "")
+    let rows = effective(c)
+    let latest = Map.new<str, u64>()
+    let pending: u64 = 0
+    for e in rows {
+        if latest_only(e.kind) { latest.insert(e.kind.clone(), e.id) }
+        if e.pending { pending += 1 }
+    }
+    for e in rows {
+        if timer_event(e.kind) || (latest_only(e.kind) && (latest.get_cloned(e.kind) ?? 0) != e.id) { continue }
+        let line = "#${e.id}  ${clock_utc(e.t)} UTC  ${e.label}"
+        if !e.detail.trim().is_empty() { line.push(" — ${e.detail}") }
+        if !e.author.is_empty() { line.push(" [${e.author}]") }
+        if e.pending { line.push(" [incomplete]") }
+        lines.push(move line)
+    }
+    if pending > 0 { lines.push("Incomplete records: $pending. Review the timeline.") }
+    if lines.is_empty() { return "No encounter details recorded." }
+    std.text.join(lines, "\n")
+}

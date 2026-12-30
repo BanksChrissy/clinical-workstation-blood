@@ -1,0 +1,181 @@
+namespace station
+
+priv fn navigate(mut s:Desk,t:str,mut f:Frame) {
+    if !pages().contains(t) {return}
+    s.edit=0
+    go(mut s,t)
+    f.reset=true
+}
+
+priv fn write_entry(mut s:Desk,r:Request,mut f:Frame) {
+    let a=r.act
+    let now=r.now
+    if a=="saveVitals" {
+        let err=chart.vital_error(s.vit)
+        if !err.is_empty() {f.notice=err;return}
+        let ok=if s.vital_edit>0{chart.amend_vitals(mut s.c,s.vital_edit,now,s.vit)}else{chart.record_vitals(mut s.c,now,s.vit)>0}
+        if !ok {f.notice="Unable to record this vital set";return}
+        s.vit=chart.Vitals {}
+        s.vital_edit=0
+        f.notice="Vital set saved"
+        navigate(mut s,"Overview",mut f)
+    }else if a=="confirm:clearVitals" {
+        s.vit=chart.Vitals {}
+        s.vital_edit=0
+        f.reset=true
+    }else if a=="log" || a=="logPending" {
+        let label=if s.fields[2].trim().is_empty(){s.fields[1].clone()}else{s.fields[2].trim()}
+        if s.fields[2].trim().is_empty() && s.fields[3].trim().is_empty(){f.notice="Enter a title or a note.";return}
+        let id=chart.record_at(mut s.c,now,now,s.fields[1],label,s.fields[3],a=="logPending")
+        if id==0 {f.notice="Check the entry.";return}
+        s.fields[2]=""
+        s.fields[3]=""
+        s.fields[31]="All events"
+        s.offset=0
+        s.query=""
+        f.notice="Recorded #$id"
+    }else if a.starts_with("open:") {
+        let id=to_index(a[5..].clone())
+        let .Some(e)=chart.lookup(s.c,id) else {return}
+        navigate(mut s,"Timeline",mut f)
+        s.edit=id
+        s.fields[4]=e.label.clone()
+        s.fields[5]=e.detail.clone()
+        s.fields[6]=""
+    }else if a=="closeEdit" {
+        s.edit=0
+        f.reset=true
+    }else if a=="editVitals" {
+        if chart.lookup(s.c,s.edit) is .Some(e) {
+            if e.kind!="Vitals"{return}
+            if s.vital_edit!=s.edit {
+                if s.vit!=(chart.Vitals {}) {
+                    f.notice="Save or clear your Vitals draft first."
+                    return
+                }
+                s.vit=e.vitals.clone()
+                s.vital_edit=s.edit
+            }
+            s.edit=0
+            go(mut s,"Vitals")
+            f.reset=true
+        }
+    }else{
+        let changed=false
+        if a=="confirm:undo"{changed=chart.undo(mut s.c,now)}
+        else if a=="amend"{changed=chart.amend(mut s.c,s.edit,now,s.fields[4],s.fields[5])}
+        else if a=="resolve"{changed=chart.resolve(mut s.c,s.edit,now,"Manually reviewed")}
+        else if a=="confirm:void"{changed=chart.void_event(mut s.c,s.edit,now)}
+        else if a=="retime"{
+            let mins=std.num.parse_u64(s.fields[6]) ?? 9999999
+            if mins>10080 || mins>now/60000 { f.notice="Use 0 to 10080 whole minutes.";return }
+            changed=chart.retime(mut s.c,s.edit,now,now-mins*60000)
+        }
+        f.notice=if changed {"Timeline updated"}else{"No change. Check this entry."}
+        if changed {s.edit=0;f.reset=true}
+    }
+}
+
+priv fn recovery(mut s:Desk,r:Request,mut f:Frame) {
+    let a=r.act
+    if a=="backup" || a=="pdf" || a=="report" || a=="source" {
+        if a=="backup" {
+            f.content=chart.backup(s.c)
+            f.export_name="case-${s.c.opened}.json"
+        }else if a=="source" {
+            f.content=s.c.source_v59.clone()
+            f.export_name="retained-v59-${s.c.opened}.json"
+        }else{
+            let ext=if a=="pdf" {"pdf"}else{"txt"}
+            f.content=report(s.c)
+            f.export_name="simulation-${s.c.opened}.$ext"
+        }
+        if f.content.is_empty() {f.export_name="";f.notice="No export available."}
+        return
+    }
+    if a.starts_with("confirm:drop:") {
+        let i=to_index(a[13..].clone())
+        if i<s.archives.len(){let _=s.archives.remove(i) ?? return}
+        return
+    }
+    let next=blank(r.now)
+    if a=="confirm:demo" {next=example(r.now)}
+    else if a=="import" {
+        if chart.restore(r.value) is .Some(c) {next.c=c;f.notice="Restored a Blood case"}
+        else if chart.import_v59(r.value) is .Some(c) {
+            next.c=c
+            f.notice="Imported v59. Review retained source for drafts and structured details."
+        }else{f.notice="Unrecognized or invalid backup. Existing case retained.";return}
+    }else if a.starts_with("confirm:restore:") {
+        let i=to_index(a[16..].clone())
+        if i>=s.archives.len() {return}
+        next.c=s.archives.remove(i) ?? return
+    }else if a!="confirm:new" {return}
+    if s.archives.len()>=20 && chart.has_content(s.c) {
+        f.notice="Archive full. Export and remove a saved case first."
+        return
+    }
+    next.dark=s.dark
+    next.archives=s.archives.clone()
+    if chart.has_content(s.c){next.archives.push(s.c.clone())}
+    if next.c.mode=="Adult" || next.c.mode=="Pediatric"{next.group=next.c.mode.clone()}
+    if a=="confirm:new"{next.screen="Patient"}
+    s=move next
+    f.reset=true
+}
+
+priv fn change(mut s:Desk,r:Request,mut f:Frame) {
+    let a=r.act
+    if a.is_empty(){return}
+    if a=="import" || a=="backup" || a=="source" || a=="pdf" || a=="report" ||
+        a=="confirm:new" || a=="confirm:demo" || a.starts_with("confirm:restore:") || a.starts_with("confirm:drop:") {
+        recovery(mut s,r,mut f)
+        return
+    }
+    if r.value.len()>32768 {f.notice="Text too long.";return}
+    let v=r.value.trim()
+    if a.starts_with("go:") {navigate(mut s,a[3..].clone(),mut f)}
+    else if a=="palette"{s.dark=!s.dark}
+    else if a.starts_with("ecg:"){ecg_event(mut s,r,mut f)}
+    else if a=="switch"{navigate(mut s,v,mut f)}
+    else if a=="timer" {let _=chart.toggle_timer(mut s.c,r.now)}
+    else if a=="title" {s.c.title=v.clone()}
+    else if a=="weight" {
+        if !v.is_empty() && !calc.valid_weight(v) {f.notice="Check the weight in kg.";return}
+        if s.c.weight!=v {s.fields[15]="Unknown"}
+        s.c.weight=v.clone()
+    }else if a=="age" {
+        if !v.is_empty() && (std.num.parse_u64(v) ?? 1000)>130 {f.notice="Use whole years from 0 through 130.";return}
+        s.c.age=v.clone()
+        s.confirmed=false
+    }else if a=="group" {
+        s.group=v.clone()
+        s.c.mode=v.clone()
+        s.confirmed=false
+    }else if a=="sex"{s.c.sex=v.clone()}
+    else if a=="history"{s.c.history=v.clone()}
+    else if a=="medications"{s.c.medications=v.clone()}
+    else if a=="recorder"{s.c.recorder=v.clone()}
+    else if a=="allergies"{s.c.allergies=v.clone()}
+    else if a=="complaint"{s.c.complaint=v.clone()}
+    else if a=="query" {s.query=v.clone();s.offset=0}
+    else if a=="next" {s.offset+=25;f.reset=true}
+    else if a=="prev" {s.offset-=std.num.min(s.offset,25);f.reset=true}
+    else if a.starts_with("f:") {
+        let i=to_index(a[2..].clone())
+        if i<s.fields.len() {s.fields[i]=v.clone()}
+        if i==31 {s.offset=0}
+    }else if a.starts_with("v:"){update_vital(mut s.vit,to_index(a[2..].clone()),v)}
+    else if a=="pending" || a=="note" {
+        navigate(mut s,"Timeline",mut f)
+        s.fields[31]=if a=="pending"{"Pending"}else{"All events"}
+        if a=="note"{s.fields[1]="Note"}
+    }else if a.starts_with("open:") || a=="closeEdit" || a=="editVitals" || a=="log" || a=="logPending" ||
+        a=="amend" || a=="retime" || a=="resolve" || a=="confirm:void" || a=="confirm:undo" ||
+        a=="saveVitals" || a=="confirm:clearVitals" {write_entry(mut s,r,mut f)}
+    else if a.starts_with("drug:") {drug_event(mut s,r,mut f)}
+    else if a.starts_with("sheet:") {sheet_event(mut s,r,mut f)}
+    else if a.starts_with("resus:") {resus_event(mut s,r,mut f)}
+    else if a.starts_with("study:"){study_event(mut s,r)}
+    else {reader_event(mut s,r,mut f)}
+}

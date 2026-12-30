@@ -1,0 +1,9 @@
+Package {
+    name: "station"
+    ffi: Ffi { symbols: ["station_step"] }
+    deps: [
+        Dep { name: "chart" }
+        Dep { name: "calc" }
+        Dep { name: "reason" }
+    ]
+}

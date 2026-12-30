@@ -1,0 +1,181 @@
+namespace station
+
+priv fn patient(mut p:Page,s:Desk) {
+    paragraph(mut p,"Use a fictional case ID. Leave unknown values blank.",true)
+    field(mut p,"Case title",s.c.title,"title",[])
+    field(mut p,"Presenting concern",s.c.complaint,"complaint",[])
+    field(mut p,"Age in years",s.c.age,"age",[])
+    field(mut p,"Patient group",s.group,"group",["Unspecified","Adult","Pediatric"])
+    field(mut p,"Sex",s.c.sex,"sex",["","Female","Male","Intersex","Unknown"])
+    field(mut p,"Weight  /  kg",s.c.weight,"weight",[])
+    field(mut p,"History",s.c.history,"history",[])
+    field(mut p,"Allergies",s.c.allergies,"allergies",[])
+    field(mut p,"Home medications",s.c.medications,"medications",[])
+    field(mut p,"Simulation recorder",s.c.recorder,"recorder",[])
+    pair(mut p,"Overview","go:Overview","Add vitals","go:Vitals")
+}
+
+priv fn vitals(mut p:Page,s:Desk) {
+    let labels:Vec<str>=["Heart rate · bpm","Systolic · mmHg","Diastolic · mmHg","SpO₂ · %","Respirations / min",
+        "EtCO₂ · mmHg","Temperature · °C","Pain · 0–10","Glucose","Glucose units","Oxygen device",
+        "Flow · L/min","MAP · mmHg","Refill · seconds","GCS · Eye","GCS · Verbal","GCS · Motor","Notes"]
+    let vals=vital_values(s.vit)
+    let n:u64=if p.w>=800 {4}else if p.w>=560 {3}else{2}
+    let w=(p.w+10)/n-10
+    let x=p.x
+    if s.vital_edit>0 {heading(mut p,"Amend vital set #${s.vital_edit}")}
+    for i in 0..labels.len() {
+        let choices:Vec<str>=match i {
+            9=>["","mg/dL","mmol/L"],14=>["","1","2","3","4","NT"],15=>["","1","2","3","4","5","NT"],
+            16=>["","1","2","3","4","5","6","NT"],_=>[]
+        }
+        let y=p.y
+        field_at(mut p,x+(i%n)*(w+10),y,w,labels[i],vals[i],"v:$i",choices)
+        if (i+1)%n==0 || i+1==labels.len() {p.y+=72}
+    }
+    let gcs=calc.gcs_total(s.vit.eye,s.vit.verbal,s.vit.motor)
+    if !gcs.is_empty() {heading(mut p,"GCS   $gcs")}
+    let save=if s.vital_edit>0 {"Save changes"}else{"Record vitals"}
+    pair(mut p,"Clear draft","confirm:clearVitals",save,"saveVitals")
+    heading(mut p,"Serial observations  /  UTC")
+    let history=chart.effective(s.c)
+    for i in 0..history.len() {
+        let e=history[history.len()-1-i]
+        if e.kind=="Vitals" {
+            row(mut p,chart.clock_utc(e.t),e.detail,"open:${e.id}")
+        }
+    }
+}
+
+priv fn reading(v:chart.Vitals,i:u64)->str {
+    match i {0=>v.hr.clone(),1=>v.spo2.clone(),2=>v.sbp.clone(),_=>v.rr.clone()}
+}
+
+priv fn metrics(mut p:Page, events:Vec<chart.Event>) {
+    let cols:u64=if p.w>=690 {4}else{2}
+    let w=(p.w+12)/cols-12
+    let names:Vec<str>=["Heart rate","SpO₂","Blood pressure","Respirations"]
+    let colors:Vec<str>=["#B94750","#006F92","#6355A0","#067767"]
+    let units:Vec<str>=["bpm","%","mmHg · systolic trend","breaths/min"]
+    for i in 0..4 {
+        let x=p.x+(w+12)*(i%cols)
+        let y=p.y
+        let t:str="—"
+        let points:Vec<f64>=[]
+        let lo:f64=10000000.0
+        let hi:f64=0.0
+        for e in events {
+            if e.kind!="Vitals" {continue}
+            let val=reading(e.vitals,i)
+            t=if val.is_empty() {"—"}else{val.clone()}
+            if i==2 {
+                let dia=if e.vitals.dbp.is_empty() {"—"}else{e.vitals.dbp.clone()}
+                t="$t/$dia"
+            }
+            if val.is_empty() { continue }
+            let number=std.num.parse_f64(val) ?? continue
+            lo=std.num.min(lo,number)
+            hi=std.num.max(hi,number)
+            points.push(number)
+        }
+        for j in 0..points.len() {
+            points[j]=if hi>lo {(points[j]-lo)/(hi-lo)}else{0.5}
+        }
+        box(mut p,x,y,w,143,"#FFFFFF",12)
+        text(mut p,x+16,y+11,w-24,22,names[i],14,600,"#495F70")
+        text(mut p,x+15,y+34,w-20,38,t,if w<185{26}else{30},750,colors[i])
+        text(mut p,x+16,y+72,w-20,18,units[i],11,500,"#4D6577")
+        if points.len()>1 {
+            p.f.nodes.push(Node{k:"plot",x:x+17,y:y+102,w:w-34,h:24,color:colors[i].clone(),points:move points})
+        }else{text(mut p,x+16,y+97,w-22,30,"Awaiting trend",12,400,"#657886")}
+        if (i+1)%cols==0 {p.y+=155}
+    }
+}
+
+priv fn timeline_row(mut p:Page,e:chart.Event) {
+    let time=chart.clock_utc(e.t)
+    let name=if e.pending {"Pending  ·  ${e.label}"}else{e.label.clone()}
+    let desc=if e.detail.is_empty(){e.kind.clone()}else{e.detail.clone()}
+    row(mut p,"$time     $name",desc,"open:${e.id}")
+}
+
+priv fn overview(mut p:Page,s:Desk) {
+    let events=chart.effective(s.c)
+    let x=p.x
+    let y=p.y
+    let w=p.w
+    let title=if s.c.complaint.is_empty() {"Add case details"}else{s.c.complaint.clone()}
+    let age=if s.c.age.is_empty() {"Age unknown"}else{"${s.c.age} yr"}
+    let kg=if s.c.weight.is_empty() {"Weight unknown"}else{"${s.c.weight} kg"}
+    let sex=if s.c.sex.is_empty() {""}else{"${s.c.sex}   /   "}
+    box(mut p,x,y,w,91,"#DBEEE9",12)
+    text(mut p,x+18,y+12,w-112,32,title,if w>420{21}else{17},700,"#104F49")
+    text(mut p,x+18,y+44,w-38,30,"$age   /   $sex$kg",14,500,"#2F615E")
+    button(mut p,x+w-86,y+12,72,"Edit","go:Patient",1)
+    p.y+=102
+    heading(mut p,"Latest vitals")
+    metrics(mut p,events)
+    let tabs:Vec<str>=["Add vitals","Workup","Treatment","Add note"]
+    let acts:Vec<str>=["go:Vitals","go:Workup","go:Treatment","note"]
+    let cols:u64=if w>600{4}else{2}
+    let bw=(w+12)/cols-12
+    for i in 0..4 {
+        let cy=p.y
+        button(mut p,x+(bw+12)*(i%cols),cy,bw,tabs[i],acts[i],if i==0{1}else{2})
+        if (i+1)%cols==0 {p.y+=54}
+    }
+    let pending=chart.pending_items(s.c).len()
+    if pending>0 {row(mut p,"$pending unfinished entries","Review the pending items","pending")}
+    heading(mut p,"Recent events  /  UTC")
+    if events.is_empty() {paragraph(mut p,"Record an observation or note to begin.",true)}
+    for i in 0..std.num.min(events.len(),4) {timeline_row(mut p,events[events.len()-1-i])}
+    pair(mut p,"All events (${events.len()})","go:Timeline","Handoff","go:Handoff")
+}
+
+priv fn timeline(mut p:Page,s:Desk) {
+    let events=chart.effective(s.c)
+    if s.edit>0 {
+        if chart.lookup(s.c,s.edit) is .Some(e) {
+            heading(mut p,"Event #${e.id}   /   ${chart.clock_utc(e.t)} UTC")
+            paragraph(mut p,"${e.label}\n${e.detail}",false)
+            if e.kind=="Vitals" {full(mut p,"Edit vital set","editVitals",1)}
+            else if !e.kind.starts_with("Run ") {
+                field(mut p,"Event title",s.fields[4],"f:4",[])
+                field(mut p,"Details",s.fields[5],"f:5",[])
+                full(mut p,"Save correction","amend",1)
+            }
+            field(mut p,"Minutes before current time",s.fields[6],"f:6",[])
+            full(mut p,"Apply corrected time","retime",0)
+            if e.pending { full(mut p,"Mark reviewed","resolve",1) }
+            full(mut p,"Void event","confirm:void",3)
+            full(mut p,"Close event","closeEdit",2)
+            heading(mut p,"Revision history")
+            for h in chart.revisions(s.c,e.id) {
+                paragraph(mut p,"${chart.clock_utc(h.entered)}   ${h.author}  ${h.reason}\n${h.label}   ${h.detail}",true)
+            }
+            return
+        }
+    }
+    field(mut p,"Event type",s.fields[1],"f:1",["Note","Assessment","Procedure","Diagnostic","Reassessment","Transport","Communication"])
+    field(mut p,"Title",s.fields[2],"f:2",[])
+    field(mut p,"Notes",s.fields[3],"f:3",[])
+    pair(mut p,"Log as pending","logPending","Record event","log")
+    full(mut p,"Undo last action","confirm:undo",0)
+    heading(mut p,"Event history  /  UTC")
+    field(mut p,"Show",s.fields[31],"f:31",["All events","Pending","Vitals","ECG","Assessment","Medication",
+        "Calculation","Resuscitation","Procedure","Treatment worksheet","Operations worksheet","Differential",
+        "Reference","Diagnostic","Reassessment","Transport","Communication","Note"])
+    field(mut p,"Search timeline",s.query,"query",[])
+    let seen:u64=0
+    for i in 0..events.len() {
+        let e=events[events.len()-i-1]
+        let filter=s.fields[31]
+        if filter=="Pending" && !e.pending {continue}
+        if filter!="Pending" && filter!="All events" && e.kind!=filter {continue}
+        if !matches("${e.label} ${e.detail}",s.query) { continue }
+        if seen>=s.offset && seen<s.offset+25 {timeline_row(mut p,e)}
+        seen+=1
+    }
+    if seen==0 {paragraph(mut p,"No matching entries.",true)}
+    pager(mut p,s,seen)
+}

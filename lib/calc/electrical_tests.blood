@@ -1,0 +1,62 @@
+namespace calc
+
+test "unknown mode and unsupported therapy never fall back to an adult reference" {
+    let s = Shock { mode:"Unspecified", therapy:"Defibrillation" }
+    assert shock_reference(s).starts_with("Select Adult")
+    s.mode="Adult"
+    assert shock_reference(s).contains("200 → 300 → 360 J")
+    s.therapy="Other"
+    assert shock_reference(s).starts_with("Choose")
+    assert lifepak_steps(s.therapy).is_empty()
+}
+
+test "pediatric shock examples require a valid basis, weight, number and maximum" {
+    let s = Shock { mode:"Pediatric", therapy:"Defibrillation", weight:"15", number:"1", maximum:"360" }
+    assert shock_reference(s).starts_with("Enter a valid weight")
+    s.basis="Estimated"
+    for bad in ["","0","NaN","0x10","501","1e-800","-7"] {
+        s.weight=bad.clone()
+        assert shock_reference(s).starts_with("Enter a valid weight")
+    }
+    s.weight="1e-20"
+    assert shock_reference(s).contains("withheld")
+    s.weight="15"
+    for bad in ["","0","-1","1.5","abc"] {
+        s.number=bad.clone()
+        assert shock_reference(s).starts_with("Enter a positive whole")
+    }
+    s.number="1"
+    for bad in ["","0","-1","360.1","361","abc"] {
+        s.maximum=bad.clone()
+        assert shock_reference(s).starts_with("Enter the device")
+    }
+}
+
+test "stages are explicit and a contradictory late interval is withheld" {
+    let s = Shock { mode:"Pediatric",therapy:"Defibrillation",weight:"30",basis:"Measured",number:"1",maximum:"360" }
+    assert shock_reference(s).starts_with("2 J/kg = 60 J")
+    s.number="2"
+    assert shock_reference(s).starts_with("4 J/kg = 120 J")
+    s.number="3"
+    assert shock_reference(s).contains("ceiling 300 J")
+    s.maximum="200"
+    assert shock_reference(s).contains("ceiling 200 J")
+    s.maximum="100"
+    assert shock_reference(s).contains("withheld")
+    s.therapy="Synchronized cardioversion"
+    assert shock_reference(s).contains("15–30 J")
+    s.therapy="Pacing"
+    s.weight=""
+    assert shock_reference(s).contains("electrical AND mechanical capture")
+}
+
+test "study materials preserve checklist and device step grouping" {
+    let c = reversible_causes()
+    assert c.len()==11 && c[5][1]=="Hypoglycemia" && c[5][2].contains("pediatric")
+    assert c[6][0]=="T"
+    assert lifepak_steps("Pacing").len()==3
+    assert lifepak_steps("Synchronized cardioversion").len()==4
+    assert lifepak_steps("Defibrillation").len()==2
+    assert lifepak_energies().len()==25
+    assert joules(0.03125)=="0.0313"
+}

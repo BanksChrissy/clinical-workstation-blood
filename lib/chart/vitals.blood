@@ -1,0 +1,128 @@
+namespace chart
+
+/// Plain decimal measurements only. No exponents, units, infinities or
+/// implicit zeroes. Trimming here does not change the entered observation.
+priv fn decimal(s: str, negative: bool) -> Option<f64> {
+    let raw = s.trim()
+    if raw.is_empty() || raw.len() > 40 { return .None }
+    let point = false
+    let digits: u64 = 0
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if i == 0 && negative && b == 45 { continue }
+        if b == 46 && !point { point = true; continue }
+        if b < 48 || b > 57 { return .None }
+        digits += 1
+    }
+    if digits == 0 { return .None }
+    let number = std.num.parse_f64(raw) ?? return .None
+    if !std.f64.is_finite(number) { return .None }
+    .Some(number)
+}
+
+priv fn valid_measure(s: str, negative: bool) -> bool {
+    s.is_empty() || decimal(s, negative).is_some()
+}
+
+priv fn score(s: str, max: u64, component: bool) -> bool {
+    if s.is_empty() || (component && s == "NT") { return true }
+    if s.len() > 3 { return false }
+    for i in 0..s.len() {
+        if s.byte(i) < 48 || s.byte(i) > 57 { return false }
+    }
+    let n = std.num.parse_u64(s) ?? 1000
+    n <= max && (!component || n > 0)
+}
+
+pub fn gcs_total(v: Vitals) -> Option<u64> {
+    if !score(v.eye, 4, true) || !score(v.verbal, 5, true) || !score(v.motor, 6, true) { return .None }
+    let eye = std.num.parse_u64(v.eye) ?? 0
+    let verbal = std.num.parse_u64(v.verbal) ?? 0
+    let motor = std.num.parse_u64(v.motor) ?? 0
+    if eye == 0 || verbal == 0 || motor == 0 { return .None }
+    .Some(eye + verbal + motor)
+}
+
+pub fn vital_error(v: Vitals) -> str {
+    if !valid_measure(v.hr, false) { return "Check heart rate." }
+    if !valid_measure(v.sbp, false) || !valid_measure(v.dbp, false) { return "Check blood pressure." }
+    if !v.dbp.is_empty() && !v.sbp.is_empty() && (decimal(v.sbp, false) ?? 0.0) < (decimal(v.dbp, false) ?? 0.0) {
+        return "Systolic pressure cannot be below diastolic pressure."
+    }
+    if !valid_measure(v.spo2, false) || (decimal(v.spo2, false) ?? 0.0) > 100.0 { return "SpO2 must be 0 to 100." }
+    if !valid_measure(v.rr, false) { return "Check respiratory rate." }
+    if !valid_measure(v.etco2, false) { return "Check EtCO2." }
+    if !valid_measure(v.map, false) { return "Check MAP." }
+    if !valid_measure(v.temp, true) { return "Check temperature." }
+    if !valid_measure(v.pain, false) || (decimal(v.pain, false) ?? 0.0) > 10.0 { return "Pain must be 0 to 10." }
+    if !valid_measure(v.flow, false) { return "Check oxygen flow." }
+    if !valid_measure(v.refill, false) { return "Check capillary refill." }
+    if !v.glucose.is_empty() {
+        let g = std.text.ascii_upper_str(v.glucose.trim())
+        if g != "HI" && g != "LO" && (g.starts_with(".") || g.ends_with(".") || decimal(g, false).is_none()) {
+            return "Enter blood glucose as a number, HI or LO."
+        }
+        if v.glucose_unit != "mg/dL" && v.glucose_unit != "mmol/L" { return "Choose glucose units." }
+    }
+    if !score(v.eye, 4, true) || !score(v.verbal, 5, true) || !score(v.motor, 6, true) { return "Check GCS components." }
+    if !score(v.nihss, 42, false) { return "NIHSS must be a whole number from 0 to 42." }
+    if !score(v.race, 9, false) { return "RACE must be a whole number from 0 to 9." }
+    let rass: Vec<str> = ["", "NT", "-5", "-4", "-3", "-2", "-1", "0", "1", "2", "3", "4", "+1", "+2", "+3", "+4"]
+    if !rass.contains(v.rass) { return "Check RASS." }
+    if v.notes.len() > 4096 || v.oxygen.len() > 200 || v.glucose.len() > 40 || v.glucose_unit.len() > 20 {
+        return "Observation text is too long."
+    }
+    if vital_summary(v).is_empty() { return "Enter at least one observation." }
+    ""
+}
+
+priv fn field(mut fields: Vec<str>, label: str, raw: str, unit: str) {
+    let value = raw.trim()
+    if !value.is_empty() { fields.push("$label$value$unit") }
+}
+
+/// Includes only observed values. An absent side of a pressure pair stays
+/// absent; separate observations are never merged into a synthetic vital set.
+pub fn vital_summary(v: Vitals) -> str {
+    let parts: Vec<str> = []
+    field(mut parts, "HR ", v.hr, "")
+    if !v.sbp.is_empty() && !v.dbp.is_empty() {
+        parts.push("BP ${v.sbp.trim()}/${v.dbp.trim()}")
+    } else {
+        field(mut parts, "SBP ", v.sbp, "")
+        field(mut parts, "DBP ", v.dbp, "")
+    }
+    field(mut parts, "SpO2 ", v.spo2, "%")
+    field(mut parts, "RR ", v.rr, "")
+    field(mut parts, "EtCO2 ", v.etco2, " mmHg")
+    field(mut parts, "MAP ", v.map, " mmHg")
+    field(mut parts, "Temp ", v.temp, " °C")
+    field(mut parts, "Pain ", v.pain, "/10")
+    field(mut parts, "Glucose ", std.text.ascii_upper_str(v.glucose), " ${v.glucose_unit}")
+    field(mut parts, "O2 ", v.oxygen, "")
+    field(mut parts, "Flow ", v.flow, " L/min")
+    field(mut parts, "Refill ", v.refill, " s")
+    if gcs_total(v) is .Some(n) { parts.push("GCS $n") }
+    field(mut parts, "E", v.eye, "")
+    field(mut parts, "V", v.verbal, "")
+    field(mut parts, "M", v.motor, "")
+    field(mut parts, "RASS ", v.rass, "")
+    field(mut parts, "NIHSS ", v.nihss, "")
+    field(mut parts, "RACE ", v.race, "")
+    field(mut parts, "", v.notes, "")
+    std.text.join(parts, " · ")
+}
+
+pub fn serial_vitals(c: Chart) -> Vec<Event> {
+    let series: Vec<Event> = []
+    for e in move effective(c) {
+        if e.kind == "Vitals" { series.push(move e) }
+    }
+    series
+}
+
+pub fn latest_vitals(c: Chart) -> Option<Vitals> {
+    let series = serial_vitals(c)
+    if series.is_empty() { return .None }
+    .Some(series[series.len() - 1].vitals.clone())
+}

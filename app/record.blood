@@ -1,0 +1,102 @@
+namespace station
+
+priv fn report(c:chart.Chart)->str {
+    let lines:Vec<str>=["CLINICAL WORKSTATION  /  FICTIONAL CASE ONLY","Handoff · UTC",chart.handoff(c),"","Complete timeline · UTC"]
+    for e in chart.effective(c) {
+        let status=if e.pending {"   [pending]"}else{""}
+        lines.push("${chart.clock_utc(e.t)}    #${e.id}    ${e.label}$status\n${e.detail}")
+    }
+    std.text.join(lines,"\n")
+}
+
+priv fn handover(mut p:Page,s:Desk){
+    paragraph(mut p,"Training only. Review the record and open items before exporting.",true)
+    pair(mut p,"Export text","report","Export PDF","pdf")
+    full(mut p,"Save JSON backup","backup",0)
+    if chart.pending_items(s.c).len()>0 {full(mut p,"Review pending items","pending",3)}
+    heading(mut p,"Handoff summary")
+    paragraph(mut p,chart.handoff(s.c),false)
+    full(mut p,"Add narrative","note",1)
+}
+
+priv fn cases(mut p:Page,s:Desk) {
+    paragraph(mut p,"Fictional cases only. Local storage and exports are unencrypted. Keep real patient and employer data out of this workspace.",true)
+    full(mut p,if s.dark {"Use light mode"}else{"Use dark mode"},"palette",2)
+    heading(mut p,"Active case")
+    paragraph(mut p,chart.summary(s.c),false)
+    full(mut p,"Export current case as JSON","backup",1)
+    if !s.c.source_v59.is_empty(){full(mut p,"Export retained v59 source","source",0)}
+    paragraph(mut p,"Starting or loading a case archives the recorded encounter. Unsaved form drafts are cleared. JSON backups contain recorded data only.",true)
+    if s.vit!=(chart.Vitals {}) || has_sheet_drafts(s) || has_ecg_draft(s) ||
+        !s.fields[32].is_empty() || !s.fields[2].is_empty() || !s.fields[3].is_empty() {
+        paragraph(mut p,"You have unrecorded entries. Finish your drafts before switching cases to keep them.",false)
+    }
+    pair(mut p,"Load demo","confirm:demo","New case","confirm:new")
+    full(mut p,"Import fictional v59 or Blood JSON","import",0)
+    heading(mut p,"Archive  /  ${s.archives.len()} of 20")
+    if s.archives.is_empty(){paragraph(mut p,"No archived cases yet.",true)}
+    for i in 0..s.archives.len(){
+        let j=s.archives.len()-1-i
+        let c=s.archives[j]
+        let name=if c.title.is_empty(){"Case ${c.opened}"}else{c.title.clone()}
+        row(mut p,name,"${c.complaint}    /    ${chart.effective(c).len()} events    /    Restore","confirm:restore:$j")
+        full(mut p,"Remove archived copy","confirm:drop:$j",3)
+    }
+}
+
+priv fn resus(mut p:Page,s:Desk,now:u64) {
+    paragraph(mut p,"Simulation event log. Each tap records the selected event. No treatment recommendations.",true)
+    let rows=chart.effective(s.c)
+    let cpr=false
+    let since:u64=0
+    let total:u64=0
+    let rhythm:u64=0
+    for e in rows {
+        if e.kind=="Resuscitation" || e.kind.starts_with("CPR ") || e.kind=="ROSC" || e.kind=="Rhythm & pulse" {
+            if e.label=="CPR started" || e.label=="CPR resumed" {
+                if !cpr {since=e.t;cpr=true}
+            }else if e.label=="CPR stopped" || e.label=="ROSC" {
+                if cpr && e.t>=since {total+=e.t-since}
+                cpr=false
+            }
+            if e.label=="Rhythm & pulse" {rhythm=e.t}
+        }
+    }
+    if cpr && now>=since {total+=now-since}
+    if cpr || rhythm>0 {p.f.running=true}
+    heading(mut p,"CPR duration   ${chart.duration(total)}")
+    let toggle=if cpr{"CPR stopped"}else if total>0{"CPR resumed"}else{"CPR started"}
+    full(mut p,"Log · $toggle","resus:$toggle",1)
+    pair(mut p,"ROSC","resus:ROSC","Rearrest","resus:Rearrest")
+    if rhythm>0 && now>=rhythm {paragraph(mut p,"Time since rhythm entry   ${chart.duration(now-rhythm)}",true)}
+    field(mut p,"Rhythm",s.fields[7],"f:7",["","VF","Pulseless VT","PEA","Asystole","Sinus rhythm","Monomorphic VT","Polymorphic VT","Other","Unknown"])
+    field(mut p,"Pulse",s.fields[8],"f:8",["","Present","Absent","Uncertain"])
+    full(mut p,"Log rhythm and pulse","resus:Rhythm & pulse",2)
+    field(mut p,"Electrical therapy · joules delivered",s.fields[9],"f:9",[])
+    full(mut p,"Log shock delivered","resus:Electrical therapy",2)
+    pair(mut p,"Undo last action","confirm:undo","Medication","go:Medication")
+    electrical(mut p,s)
+    heading(mut p,"Resuscitation timeline")
+    for i in 0..rows.len() {
+        let e=rows[rows.len()-1-i]
+        if e.kind=="Resuscitation" || e.kind=="Medication" {timeline_row(mut p,e)}
+    }
+}
+
+priv fn resus_event(mut s:Desk,r:Request,mut f:Frame) {
+    let label=r.act[6..].clone()
+    let detail:str=""
+    if label=="Rhythm & pulse" {
+        if s.fields[7].is_empty() || s.fields[8].is_empty() {f.notice="Select both observations.";return}
+        detail="${s.fields[7]}   /   Pulse ${s.fields[8]}"
+    }else if label=="Electrical therapy" {
+        let j=std.num.parse_u64(s.fields[9]) ?? 0
+        if j==0 {f.notice="Enter positive whole joules.";return}
+        detail="$j J delivered"
+    }
+    if chart.record(mut s.c,r.now,"Resuscitation",label,detail)>0 {
+        if label=="Rhythm & pulse" {s.fields[7]="";s.fields[8]=""}
+        if label=="Electrical therapy" {s.fields[9]=""}
+        f.notice="Logged · $label"
+    }
+}

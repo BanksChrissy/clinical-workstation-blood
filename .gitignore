@@ -1,0 +1,15 @@
+/build/
+/target/
+.blood/
+.venv/
+__pycache__/
+*.py[co]
+*.so
+*.dll
+*.dylib
+*.wasm
+*.o
+*.log
+session.json
+session.lock
+.DS_Store

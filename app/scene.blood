@@ -1,0 +1,178 @@
+namespace station
+
+// Device-independent drawing commands. All geometry is in logical pixels.
+// Hosts own glyph metrics, focus, text input, storage and file dialogs.
+@derive(std.Json)
+priv struct Node {
+    k: str
+    x: u64
+    y: u64
+    w: u64
+    h: u64
+    text: str = ""
+    sub: str = ""
+    act: str = ""
+    fill: str = ""
+    color: str = "#142F40"
+    size: u64 = 14
+    weight: u64 = 500
+    opts: Vec<str> = []
+    points: Vec<f64> = []
+}
+
+@derive(std.Json)
+priv struct Frame {
+    nodes: Vec<Node> = []
+    height: u64 = 0
+    state: str = ""
+    notice: str = ""
+    export_name: str = ""
+    content: str = ""
+    resource: str = ""
+    reset: bool = false
+    running: bool = false
+}
+
+priv struct Page {
+    f: Frame = Frame {}
+    x: u64 = 0
+    y: u64 = 0
+    w: u64 = 0
+    width: u64 = 0
+}
+
+priv fn box(mut p: Page,x:u64,y:u64,w:u64,h:u64,fill:str,r:u64) {
+    p.f.nodes.push(Node{k:"box",x,y,w,h,fill:fill.clone(),size:r})
+}
+
+priv fn text(mut p: Page,x:u64,y:u64,w:u64,h:u64,t:str,size:u64,weight:u64,color:str) {
+    p.f.nodes.push(Node{k:"text",x,y,w,h,text:t.clone(),color:color.clone(),size,weight})
+}
+
+priv fn button(mut p: Page,x:u64,y:u64,w:u64,t:str,a:str,style:u64) {
+    let bg = match style {1=>"#07685D",2=>"#133247",3=>"#F9E5DF",4=>"#B9F2DD",_=>"#DFE9ED"}
+    let fg = match style {1|2=>"#FFFFFF",3=>"#9B3222",4=>"#0F473F",_=>"#1A4258"}
+    p.f.nodes.push(Node{k:"button",x,y,w,h:44,text:t.clone(),act:a.clone(),size:14,weight:650,fill:bg,color:fg})
+}
+
+priv fn full(mut p:Page, t:str, a:str, style:u64) {
+    let x=p.x
+    let y=p.y
+    let w=p.w
+    button(mut p,x,y,w,t,a,style)
+    p.y += 54
+}
+
+priv fn pair(mut p:Page, left:str, a:str, right:str, b:str) {
+    let x=p.x
+    let y=p.y
+    let w=(p.w-10)/2
+    button(mut p,x,y,w,left,a,0)
+    button(mut p,x+w+10,y,w,right,b,1)
+    p.y += 54
+}
+
+priv fn field_at(mut p: Page, x:u64,y:u64,w:u64,label:str,t:str,a:str,options:Vec<str>) {
+    p.f.nodes.push(Node{k:"field",x,y,w,h:62,text:t.clone(),sub:label.clone(),act:a.clone(),fill:"#FFFFFF",opts:options.clone()})
+}
+
+priv fn field(mut p: Page,label:str,t:str,a:str,options:Vec<str>) {
+    let x=p.x
+    let y=p.y
+    let w=p.w
+    field_at(mut p,x,y,w,label,t,a,options)
+    p.y+=72
+}
+
+priv fn row(mut p:Page,t:str,desc:str,a:str) {
+    p.f.nodes.push(Node{k:"row",x:p.x,y:p.y,w:p.w,h:64,text:t.clone(),sub:desc.clone(),act:a.clone(),fill:"#FFFFFF"})
+    p.y += 71
+}
+
+priv fn heading(mut p:Page,t:str) {
+    let x=p.x
+    let y=p.y+6
+    let w=p.w
+    text(mut p,x,y,w,35,t,18,700,"#173648")
+    p.y+=48
+}
+
+priv fn paragraph(mut p:Page,t:str, muted:bool) {
+    if t.is_empty() { return }
+    let cols=p.w / 8
+    let lines: Vec<str> = []
+    for line in t.split("\n") {
+        let buf:str=""
+        for word in line.split(" ") {
+            if word.is_empty() { continue }
+            if !buf.is_empty() && buf.len()+1+word.len()>cols {
+                lines.push(move buf)
+                buf=""
+            }
+            if !buf.is_empty() { buf.push(" ") }
+            buf.push(word)
+        }
+        lines.push(move buf)
+    }
+    let h=22*lines.len()
+    p.f.nodes.push(Node{k:"body",x:p.x,y:p.y,w:p.w,h,text:std.text.join(lines,"\n"),weight:400,
+        color:if muted {"#4D6577"}else{"#18374A"}})
+    p.y+=h+12
+}
+
+priv fn pages() -> Vec<str> {
+    ["Overview","Patient","Vitals","ECG","Workup","Scores","Treatment","Medication","Calculator","Resuscitation","Operations","Library","Timeline","Handoff","Cases"]
+}
+
+priv fn header(mut p:Page,s:Desk,now:u64) {
+    let wide=p.width>=910
+    let width=p.width
+    let title=if s.c.title.is_empty(){"Untitled case"}else{s.c.title.clone()}
+    let run=chart.run_timing(s.c,now)
+    p.f.running=run.running
+    let elapsed=chart.duration(run.elapsed)
+    let toggle=if run.running {"Pause"} else if run.started {"Resume"} else {"Start"}
+    p.x=if wide {242} else {16}
+    p.w=width-p.x-if wide {32} else {16}
+    let x=p.x
+    let w=p.w
+    box(mut p,0,0,width,76,"#102B3E",0)
+    box(mut p,20,23,28,9,"#7DE2BC",2)
+    box(mut p,29,14,10,27,"#7DE2BC",2)
+    text(mut p,58,13,if width<400{106}else{150},28,"Workstation",if width<400{15}else{20},700,"#FFFFFF")
+    text(mut p,21,44,200,19,"BLOOD   /   SIMULATION",11,700,"#95B9C9")
+    if wide {
+        text(mut p,x,13,w-254,27,title,17,650,"#FFFFFF")
+        text(mut p,x,40,w-254,20,"Fictional cases only    /    Local workspace",13,500,"#AFC8D4")
+        let links=pages()
+        for i in 0..links.len() {
+            let active=links[i]==s.screen
+            let no=if i<9 {"0${i+1}"}else{"${i+1}"}
+            p.f.nodes.push(Node{k:"nav",x:12,y:94+i*46,w:186,h:42,text:links[i].clone(),sub:no,
+                act:"go:${links[i]}",size:14,weight:600,
+                color:if active {"#A1F6DA"}else{"#CEE1E9"},fill:if active {"#205347"}else{"#102B3E"}})
+        }
+    }
+    let timer_w:u64=if wide{108}else{82}
+    text(mut p,width-timer_w-108,18,timer_w,40,elapsed,if elapsed.len()>7{13}else if wide{22}else{17},650,"#DDF9F2")
+    button(mut p,width-100,16,85,toggle,"timer",4)
+    p.y=96
+    if !wide {
+        field(mut p,"Workspace  /  Fictional cases only",s.screen,"switch",pages())
+    }
+    let y=p.y
+    let extra=if s.screen=="Overview" {0}else{86}
+    text(mut p,x,y,w-extra,40,s.screen,28,750,"#122E42")
+    if extra>0 {button(mut p,x+w-82,y,82,"Home","go:Overview",0)}
+    p.y+=56
+}
+
+priv fn finish(mut p:Page) {
+    if p.width>=910 {
+        p.f.height=std.num.max(p.y+36,812)
+        p.f.nodes[0].h=76
+        // Extend the rail behind all controls.
+        let rail=Node{k:"box",x:0,y:0,w:210,h:std.num.max(p.f.height,1800),fill:"#102B3E",size:0}
+        p.f.nodes.insert(0,move rail) ?? ()
+    }else{ p.f.height=p.y+28 }
+}

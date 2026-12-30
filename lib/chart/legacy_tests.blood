@@ -1,0 +1,81 @@
+namespace chart
+
+priv fn fictional() -> str {
+    """
+    {"format":"resus-record-backup","version":1,"createdAt":20000,
+    "state":{
+        "run":{"Run name / number":"Synthetic check","Mode":"Adult","Weight (kg)":"73","Recorder initials":"AB"},
+        "start":1000,"end":null,
+        "team":[{"id":"ab","name":"AB"}],
+        "narrativeDraft":"This unreviewed draft must never appear in handoff.",
+        "vitalsDraft":{"SpO2 (%)":"32"},
+        "events":[
+            {"id":"t1","type":"Run timer started","t":1010,"data":{}},
+            {"id":"a","type":"Note","t":2000,"data":{"Clinical note":"Initial"}},
+            {"id":"b","type":"Vitals","t":3000,"data":{"Heart rate (beats/min)":"84","SpO2 (%)":"97","GCS eye":"4 · Spontaneous","GCS verbal":"5 · Oriented","GCS motor":"6 · Obeys commands"}},
+            {"id":"c1","type":"Correction","t":4000,"data":{"Reason":"Revised"},"target":"a","replacement":{"Clinical note":"Updated"},"correctedTime":3500,"voided":false},
+            {"id":"c2","type":"Correction","t":5000,"data":{"Reason":"Removed"},"target":"a","voided":true},
+            {"id":"c3","type":"Correction","t":6000,"data":{"Reason":"Reinstated"},"target":"a","replacement":{"Clinical note":"Reinstated"},"correctedTime":3700,"voided":false},
+            {"id":"d","type":"Lab / investigation","t":7000,"data":{"Test / investigation":"Example","Investigation status":"Requested"}},
+            {"id":"t2","type":"Run timer stopped","t":8110,"data":{}}
+        ]
+    }}
+    """
+}
+
+test "v59 editable backups project corrected records and preserve the complete source" {
+    let raw = fictional()
+    let c = import_v59(raw) ?? Chart {}
+    assert c.title == "Synthetic check"
+    assert c.weight == "73" && c.recorder == "AB" && c.opened == 1000
+    assert c.events.len() == 8
+    assert c.source_v59 == raw
+    assert c.events[1].detail.contains("Initial")
+    let rows = effective(c)
+    assert rows.len() == 5
+    assert rows[1].vitals.hr == "84"
+    assert gcs_total(rows[1].vitals) == .Some(15)
+    assert rows[2].t == 3700 && rows[2].id == 2
+    assert rows[2].detail.contains("Reinstated")
+    assert run_timing(c, 10000).elapsed == 7100
+    assert pending_items(c).len() == 1
+    let description = handoff(c)
+    assert description.contains("Imported v59")
+    assert !description.contains("unreviewed draft")
+    assert !description.contains("Initial")
+    assert !description.contains("32%")
+    let saved = backup(c)
+    assert !saved.is_empty()
+    assert restore(saved) == .Some(c.clone())
+    assert undo(mut c, 10000)
+    assert undo(mut c, 11000)
+    assert undo(mut c, 12000)
+    assert lookup(c, 2).is_none()
+    assert valid(c)
+}
+
+test "invalid, incompatible and partial v59 records are rejected atomically" {
+    let raw = fictional()
+    assert import_v59("").is_none()
+    assert import_v59("{").is_none()
+    assert import_v59(backup(Chart {})).is_none()
+    assert import_v59(raw.replace("resus-record-backup", "other")).is_none()
+    assert import_v59(raw.replace("\"version\":1", "\"version\":2")).is_none()
+    assert import_v59(raw.replace("20000", "-1")).is_none()
+    assert import_v59(raw.replace("Adult", "Unspecified")).is_none()
+    assert import_v59(raw.replace("\"c3\"", "\"c1\"")).is_none()
+    assert import_v59(raw.replace("\"target\":\"a\"", "\"target\":\"b3\"")).is_none()
+    assert import_v59(raw.replace("\"voided\":true", "\"voided\":1")).is_none()
+    assert import_v59(raw.replace("\"97\"", "\"101\"")).is_none()
+    assert import_v59(raw.replace("8110", "-1")).is_none()
+    assert import_v59(raw.replace("\"team\":", "\"unrelated\":")).is_none()
+}
+
+test "v59 backup with no started timer can still be viewed" {
+    let raw = r#"{"format":"resus-record-backup","version":1,"createdAt":5500,"state":{"run":{},"events":[],"start":null,"team":[]}}"#
+    let c = import_v59(raw) ?? Chart {}
+    assert c.opened == 5500
+    assert c.events.len() == 0
+    assert has_content(c)
+    assert !run_timing(c, 6000).started
+}

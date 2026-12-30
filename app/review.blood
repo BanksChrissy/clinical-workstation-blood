@@ -1,0 +1,172 @@
+namespace station
+
+priv fn workup(mut p:Page,s:Desk) {
+    let gates=reason.gates()
+    field(mut p,"Presentation",gates[s.gate],"gate",gates)
+    let findings=reason.findings(s.gate)
+    let status:Vec<str>=["Unknown","Present","Observed absent","Uncertain"]
+    for i in 0..findings.len() {
+        let value=reason.picked(reason.current(s.marks,s.gate),i)
+        let name=if value<4 {status[value].clone()}else{"Unknown"}
+        if findings[i].len()>p.w/9 {paragraph(mut p,findings[i],false)}
+        field(mut p,findings[i],name,"mark:$i",status)
+    }
+    pair(mut p,"Clear findings","confirm:clearFindings","Record findings","findings")
+    heading(mut p,"Differential review")
+    paragraph(mut p,"Across all selected presentations. Counts reflect supporting findings only. Unknown findings stay unknown.",true)
+    let all:Vec<reason.Snapshot>=[]
+    for i in 0..s.marks.len() {
+        if i==s.gate || !reason.summary(i,s.marks[i]).is_empty() {
+            all.push(reason.Snapshot{gate:i,states:reason.current(s.marks,i)})
+        }
+    }
+    let candidates=reason.review_all(all,s.group=="Adult")
+    for c in candidates {
+        row(mut p,c.title,"Chapter ${c.id}   /   ${c.count} supporting   /   Open reader","chapter:${c.id}")
+        paragraph(mut p,c.details,true)
+    }
+    if candidates.is_empty() { paragraph(mut p,"No linked chapters for these findings.",true) }
+}
+
+priv fn scores(mut p:Page,s:Desk) {
+    let list=reason.tools()
+    field(mut p,"Instrument",list[s.tool],"tool",list)
+    let fields=reason.fields(s.tool)
+    for i in 0..fields.len() {
+        if !reason.active(s.tool,s.picks,i) {continue}
+        let item=fields[i]
+        let k=reason.picked(s.picks,i)
+        if item.choices.is_empty() {
+            field(mut p,item.label,s.fields[20],"f:20",[])
+        }else{
+            let t=if k<item.choices.len(){item.choices[k].clone()}else{""}
+            field(mut p,item.label,t,"score:$i",item.choices)
+        }
+        if !item.hint.is_empty() { paragraph(mut p,item.hint,true) }
+    }
+    let result=score(s)
+    paragraph(mut p,result.label,false)
+    if s.tool<2 {
+        heading(mut p,"Study conditions")
+        paragraph(mut p,reason.context(s.tool),false)
+        field(mut p,"Patient group",s.group,"group",["Unspecified","Adult","Pediatric"])
+        field(mut p,"Prior probability without the test · %",s.fields[21],"f:21",[])
+        field(mut p,"Study population matches case",if s.confirmed{"Confirmed"}else{"Not confirmed"},"confirmModel",["Not confirmed","Confirmed"])
+        paragraph(mut p,result.estimate,false)
+        paragraph(mut p,reason.limitations(s.tool),true)
+        paragraph(mut p,reason.source(s.tool),true)
+    }
+    pair(mut p,"Reset inputs","confirm:resetScore","Record result","recordScore")
+}
+
+@derive(std.Json)
+priv struct Document {title:str, sub:str, body:str, tags:str}
+
+priv fn sections()->Vec<str> {["Protocols","Chapters","Diagnostics","Tools","Agency","Facilities","Codes"]}
+
+priv fn codes(mut p:Page,s:Desk,payload:str) {
+    paragraph(mut p,"ICD-10-CM  /  Search by code or term. A selected code records a candidate only.",true)
+    if s.query.trim().len()<2 {paragraph(mut p,"Enter two or more characters to start.",true);return}
+    let n:u64=0
+    let q=std.text.ascii_lower_str(s.query.trim())
+    let query=q.replace(".","")
+    for line in payload.lines() {
+        if n>=s.offset+26 {break}
+        let title=std.text.ascii_lower_str(line)
+        if !title.contains(q) && !title.replace(".","").contains(query) {continue}
+        let parts=line.split("\t")
+        if parts.len()<2 {continue}
+        if n>=s.offset && n<s.offset+25 {row(mut p,parts[1],"${parts[0]}   /   Record candidate","code:$line")}
+        n+=1
+    }
+    if n==0 {paragraph(mut p,"No matches.",true)}
+    pager(mut p,s,n)
+}
+
+priv fn library(mut p:Page,s:Desk,payload:str) {
+    field(mut p,"Offline collection  /  v59",s.section,"section",sections())
+    if payload.is_empty() {return}
+    if s.section=="Codes" {
+        field(mut p,"Code or description",s.query,"query",[])
+        codes(mut p,s,payload)
+        return
+    }
+    let docs=std.json.decode<Vec<Document>>(payload) ?? {paragraph(mut p,"Collection unavailable.",true);return}
+    if s.item>0 && s.item<=docs.len() {
+        let d=docs[s.item-1]
+        pair(mut p,"Back to results","doc:0","Log review","reviewDoc")
+        paragraph(mut p,d.title,false)
+        paragraph(mut p,d.sub,true)
+        paragraph(mut p,d.body,false)
+        full(mut p,"Back to results","doc:0",0)
+        return
+    }
+    field(mut p,"Search ${docs.len()} entries",s.query,"query",[])
+    paragraph(mut p,"Archived study material. Check the original source for currency and restrictions.",true)
+    let n:u64=0
+    for i in 0..docs.len() {
+        let d=docs[i]
+        if !matches("${d.title} ${d.sub} ${d.tags}",s.query) {continue}
+        if n>=s.offset && n<s.offset+25 {row(mut p,d.title,d.sub,"doc:${i+1}")}
+        n+=1
+    }
+    if n==0 {paragraph(mut p,"No matches.",true)}
+    pager(mut p,s,n)
+}
+
+priv fn reader_event(mut s:Desk,r:Request,mut f:Frame) {
+    let a=r.act
+    let parts=a.split(":")
+    let i=to_index(parts[parts.len()-1])
+    if a=="gate" && r.index<s.marks.len() {s.gate=r.index;f.reset=true}
+    else if a.starts_with("mark:") && r.index<=3 {
+        reason.mark(mut s.marks,s.gate,i,r.index)
+    }else if a=="confirm:clearFindings" {reason.clear(mut s.marks,s.gate)}
+    else if a=="findings" {
+        let summary=reason.summary(s.gate,reason.current(s.marks,s.gate))
+        if summary.is_empty(){f.notice="Choose at least one finding.";return}
+        let name=reason.gates()[s.gate]
+        let _=chart.record(mut s.c,r.now,"Assessment",name,summary)
+        f.notice="Findings recorded"
+    }else if a=="confirm:resetScore" || a=="tool" {
+        if a=="tool" && r.index<reason.tools().len(){s.tool=r.index}
+        s.confirmed=false
+        s.fields[20]=""
+        s.fields[21]=""
+        s.picks=""
+        f.reset=true
+    }else if a.starts_with("score:") {
+        s.picks=reason.choose(s.picks,i,r.index)
+    }else if a=="confirmModel" {s.confirmed=r.index==1}
+    else if a=="recordScore" {
+        let result=score(s)
+        if !result.complete {f.notice="Complete the assessment first.";return}
+        let name=reason.tools()[s.tool]
+        let _=chart.record(mut s.c,r.now,"Assessment",name,"${result.label} · ${result.details}")
+        f.notice="Assessment recorded"
+    }else if a=="section" && sections().contains(r.value) {
+        s.section=r.value.clone()
+        s.query=""
+        s.item=0
+        s.offset=0
+        f.reset=true
+    }else if a.starts_with("doc:") {
+        s.item=i
+        f.reset=true
+    }else if a=="reviewDoc" {
+        let docs=std.json.decode<Vec<Document>>(r.payload) ?? return
+        if s.item>0 && s.item<=docs.len(){
+            let d=docs[s.item-1]
+            let _=chart.record(mut s.c,r.now,"Reference",d.title,"${s.section} • ${d.sub} • Review only")
+            f.notice="Reference added to timeline"
+        }
+    }else if a.starts_with("chapter:") {
+        go(mut s,"Library")
+        s.section="Chapters"
+        s.query=a[8..].clone()
+        f.reset=true
+    }else if a.starts_with("code:") {
+        let _=chart.record(mut s.c,r.now,"Differential","ICD-10-CM candidate",a[5..].clone().replace("\t","   "))
+        f.notice="Candidate added"
+    }
+}
