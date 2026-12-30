@@ -80,7 +80,8 @@ with sync_playwright() as p:
         press('Delete local Blood data')
     wait(ready)
     assert tab.evaluate("localStorage.getItem('unrelated.project')")=='leave it alone'
-    assert tab.evaluate("JSON.parse(state).c.title")=='Training case 01'
+    assert tab.evaluate("JSON.parse(state).c.title")==''
+    assert tab.evaluate('JSON.parse(state).c.events.length')==0
     assert tab.evaluate("storeValue('renewals')") is None
     assert not errors, errors
     browser.close()

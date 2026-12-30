@@ -36,6 +36,8 @@ function desk(t,width=1180) {
   }
   step()
   step("go:Medication")
+  step("group","Adult")
+  step("weight","68")
   return {step,tap,body,node,state}
 }
 

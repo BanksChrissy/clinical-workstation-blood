@@ -11,6 +11,7 @@ priv struct Node {
     h: u64
     text: str = ""
     sub: str = ""
+    input_kind: str = ""
     act: str = ""
     fill: str = ""
     color: str = "#142F40"
@@ -82,6 +83,10 @@ priv fn field(mut p: Page,label:str,t:str,a:str,options:Vec<str>) {
     let y=p.y
     let w=p.w
     field_at(mut p,x,y,w,label,t,a,options)
+    if p.width<910 && label.len()*7>w-24 {
+        p.f.nodes[p.f.nodes.len()-1].h=80
+        p.y+=18
+    }
     p.y+=72
 }
 
@@ -134,7 +139,7 @@ priv fn header(mut p:Page,s:Desk,now:u64) {
     p.f.running=run.running
     p.f.section=s.screen.clone()
     let elapsed=chart.duration(run.elapsed)
-    let toggle=if run.running {"Pause"} else if run.started {"Resume"} else {"Start"}
+    let toggle=if encounter_closed(s.c){"Closed"}else if run.running {"Pause"} else if run.started {"Resume"} else {"Start"}
     p.x=if wide {232} else {14}
     p.w=width-p.x-if wide {26} else {14}
     let x=p.x
@@ -152,7 +157,8 @@ priv fn header(mut p:Page,s:Desk,now:u64) {
     }else{
         p.f.nodes.push(Node{k:"brand",x:8,y:10,w:44,h:44,text:"Blood home",act:"go:Overview"})
         text(mut p,58,8,if wide{144}else{width-260},26,"Blood",if wide{23}else{20},750,"#FFFFFF")
-        text(mut p,58,34,if wide{144}else{width-286},18,"Simulation",12,550,"#AFC8D4")
+        let sub=if !wide && !s.c.weight.is_empty(){"${s.c.weight} kg"}else{"Simulation"}
+        text(mut p,58,34,if wide{144}else{width-286},18,sub,12,550,"#AFC8D4")
     }
     if wide {
         text(mut p,x,9,w-334,25,title,17,650,"#FFFFFF")
@@ -177,7 +183,7 @@ priv fn header(mut p:Page,s:Desk,now:u64) {
     }
     let tw:u64=if wide{104}else{68}
     text(mut p,width-tw-91,11,tw,42,elapsed,if elapsed.len()>7{12}else if wide{22}else{17},650,"#DDF9F2")
-    button(mut p,width-86,10,74,toggle,"timer",4)
+    button(mut p,width-86,10,74,toggle,if toggle=="Closed"{"go:Handoff"}else{"timer"},4)
     let theme=if s.dark {"Light"}else{"Night"}
     button(mut p,width-tw-157,10,56,theme,"palette",2)
     p.y=76

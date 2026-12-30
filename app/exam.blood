@@ -12,10 +12,20 @@ priv struct Exam {
     page: u64 = 0
     filter: str = ""
     saved: u64 = 0
+    focus: bool = false
+    browse: u64 = 0
+    global:Vec<u64>=[]
+    search: str = ""
+    note: str = ""
+    touched: bool = false
+    sources: bool = false
+    models: bool = false
+    priors: Vec<str> = []
+    agreements: Vec<str> = []
 }
 
 priv fn exam_valid(e: Exam) -> bool {
-    if e.tab > 4 || e.primary.len() > 5 || e.part > 13 || e.page > 250 ||
+    if e.global.len()>21 || e.search.len()>200 || e.browse>2 || e.note.len()>4096 || e.priors.len()>2 || e.agreements.len()>2 || e.tab > 4 || e.primary.len() > 5 || e.part > 13 || e.page > 250 ||
        e.notes.len() > 3 || e.documents.len() > 11 || e.detail.len() > 4096 ||
        e.filter.len() > 200 { return false }
     for i in 0..5 {
@@ -47,9 +57,9 @@ priv fn exam_set(mut values: Vec<str>, i: u64, value: str) {
 priv fn has_exam_draft(s: Desk) -> bool {
     if !s.exam.detail.is_empty() || primary_count(s.exam.primary)>0 ||
        exam_any(s.exam.notes) || exam_any(s.exam.documents) { return true }
-    if !exam_any(s.marks) { return false }
-    let shot = exam_snapshot(s)
-    !shot.observations.is_empty() && !exam_saved(s,shot)
+    if !s.exam.touched && !exam_any(s.marks) && s.exam.note.is_empty() {return false}
+    let shot=exam_snapshot(s)
+    (!shot.observations.is_empty() || !s.exam.note.is_empty() || (s.exam.touched && s.exam.saved>0)) && !exam_saved(s,shot)
 }
 
 priv fn exam_save(mut s: Desk, now: u64, kind: str, label: str, detail: str, data: str, mut f: Frame) -> bool {
@@ -82,6 +92,16 @@ priv fn exam_tab(mut s: Desk, tab: u64, mut f: Frame) {
 }
 
 priv fn exam_event(mut s: Desk, r: Request, mut f: Frame) {
+    if r.act=="confirm:exam:ecgDiscard" && s.screen=="ECG" && s.ecg.target>0 {
+        s.ecg=Ecg{}
+        f.reset=true
+        return
+    }
+    if r.act=="exam:review" {
+        navigate(mut s,"Workup",mut f)
+        exam_tab(mut s,3,mut f)
+        return
+    }
     if s.screen != "Workup" {return}
     let a = r.act
     let v = r.value.trim()
@@ -91,10 +111,45 @@ priv fn exam_event(mut s: Desk, r: Request, mut f: Frame) {
     if a.starts_with("exam:tab:") {exam_tab(mut s,i,mut f)}
     else if a.starts_with("exam:gate:") && i < s.marks.len() {
         s.gate = i
+        s.exam.focus=true
+        s.exam.browse=0
         exam_tab(mut s,0,mut f)
     }else if a.starts_with("exam:pick:") && parts.len()==4 && i<4 {
         let n = std.num.parse_u64(parts[2]) ?? return
+        for j in 0..s.exam.global.len(){
+            if s.exam.global[j]==s.gate{let _=s.exam.global.remove(j) ?? return;break}
+        }
         reason.mark(mut s.marks,s.gate,n,i)
+        s.exam.touched=true
+    }else if a.starts_with("exam:all:") && parts.len()==5 && i<4 {
+        let gate=std.num.parse_u64(parts[2]) ?? return
+        let n=std.num.parse_u64(parts[3]) ?? return
+        if gate>=s.marks.len() || n>=reason.indexes(gate).len(){return}
+        if i!=0 && s.marks[gate].replace("0","").is_empty() && !s.exam.global.contains(gate){s.exam.global.push(gate)}
+        reason.mark(mut s.marks,gate,n,i)
+        s.exam.touched=true
+    }else if a.starts_with("exam:view:") && i<=2 {
+        s.exam.browse=i
+        s.exam.page=0
+        s.exam.search=""
+        if i!=0 {s.exam.focus=false}
+        f.reset=true
+    }else if a=="exam:search" && v.len()<=200 {
+        s.exam.search=v.clone()
+        s.exam.page=0
+        f.reset=true
+    }else if a=="exam:observation" {
+        s.exam.note=v.clone()
+        s.exam.touched=true
+    }else if a=="exam:sources" {s.exam.sources=!s.exam.sources}
+    else if a=="exam:models" {s.exam.models=!s.exam.models}
+    else if a.starts_with("exam:prior:") && i<2 && v.len()<=32 {
+        exam_set(mut s.exam.priors,i,v)
+    }else if a.starts_with("exam:agree:") && i<2 {
+        let model=model_input(s,i)
+        exam_set(mut s.exam.agreements,i,if r.index==1 {model.key.clone()}else{""})
+    }else if a.starts_with("exam:problem:") && s.exam.tab==3 {
+        exam_problem(mut s,parts[2],r.now,mut f)
     }else if a.starts_with("exam:region:") && i<=13 && s.exam.detail.is_empty() {
         s.exam.part = i
         f.reset = true
@@ -119,9 +174,14 @@ priv fn exam_event(mut s: Desk, r: Request, mut f: Frame) {
         f.reset=true
     }else if a=="confirm:exam:clear" {
         s.marks = Vec.filled<str>(s.marks.len(),"")
-        s.exam.saved=0
+        s.exam.touched=true
+        s.exam.focus=false
+        s.exam.global=[]
+        s.exam.note=""
+        s.exam.search=""
+        s.exam.page=0
         f.reset=true
-    }else if a=="exam:repeat" && s.exam.tab==0 {exam_record(mut s,r.now,false,true,mut f)}
+    }else if (a=="confirm:exam:repeat" || a=="exam:repeat") && s.exam.tab==0 {exam_record(mut s,r.now,false,true,mut f)}
     else if a=="exam:document" && s.exam.tab==4 {exam_record(mut s,r.now,true,false,mut f)}
     else if a=="confirm:exam:notes" {s.exam.documents=[];f.reset=true}
     else if a.starts_with("exam:doc:") && i<11 {

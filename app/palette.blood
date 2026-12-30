@@ -55,7 +55,7 @@ priv fn dark_palette(mut f: Frame) {
 }
 
 test "dark palette preserves field values, plots and actions at both breakpoints" {
-    let s = example(1800000000000)
+    let s = blank(1800000000000)
     for width in [360u64, 910, 1440] {
         let p = Page { width }
         header(mut p, s, 1800000000000)

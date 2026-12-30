@@ -103,7 +103,7 @@ def write_pdf(target, content):
 
 
 class Session:
-    """Opaque application state. Demo and screenshot sessions never touch autosaves."""
+    """Opaque application state. Temporary and screenshot sessions never touch autosaves."""
     def __init__(self, engine, data_dir=None, assets_path=BUILD / "assets.json"):
         self.engine = engine
         self.assets_path = assets_path
@@ -157,8 +157,10 @@ class Session:
                 raw = result["state"]
                 if '"latitude"' in raw:
                     disk = json.loads(raw)
-                    if disk.get("guide", {}).get("latitude") or disk.get("guide", {}).get("longitude"):
-                        disk["guide"]["latitude"] = disk["guide"]["longitude"] = ""
+                    if "guide" in disk:
+                        guide = disk["guide"]
+                        guide["latitude"] = guide["longitude"] = guide["glucose"] = ""
+                        guide.pop("review", None)
                         raw = json.dumps(disk, ensure_ascii=False, separators=(",", ":"))
                 save_file(self.path, raw)
             self.state = result["state"]
@@ -631,11 +633,11 @@ class Window(QMainWindow):
                 if dlg.exec():
                     self.render(action, str(stamp.dateTime().toMSecsSinceEpoch()))
                 return
-            if action in ("dir:locate", "guide:note"):
+            if action in ("dir:locate", "guide:note", "guide:apple", "guide:google", "guide:cert", "guide:call"):
                 QMessageBox.information(self, "Blood", "This feature is in the web edition. You can enter coordinates manually on desktop.")
                 return
             if action == "device":
-                directory = str(self.session.path.parent) if self.session.path else "Temporary demo"
+                directory = str(self.session.path.parent) if self.session.path else "Temporary workspace"
                 QMessageBox.information(self, "Blood", "Fictional encounters only.\n\nStorage location\n" + directory +
                     "\n\nUse Cases to import or export a workspace. Open a protocol to select a local PDF.")
                 return
@@ -643,7 +645,7 @@ class Window(QMainWindow):
                 url = QUrl(title)
                 if url.isValid() and url.scheme()=="https" and not url.userInfo() and url.host() in (
                         "media.southernnevadahealthdistrict.org", "www.southernnevadahealthdistrict.org",
-                        "www.globalmedicalresponse.com", "www.lvrhn.com", "www.ncbi.nlm.nih.gov"):
+                        "www.globalmedicalresponse.com", "www.lvrhn.com", "www.ncbi.nlm.nih.gov", "mapcarta.com", "www.openstreetmap.org"):
                     QDesktopServices.openUrl(url)
                 return
             if action == "guide:pdf":
@@ -656,7 +658,7 @@ class Window(QMainWindow):
                 return
             if action.startswith("confirm:") or action == "import":
                 warning = ""
-                if action in ("confirm:new", "confirm:demo", "import") or action.startswith("confirm:restore:"):
+                if action in ("confirm:new", "import") or action.startswith("confirm:restore:"):
                     warning = "\nRecorded entries and local drafts will be archived."
                 answer = QMessageBox.question(
                     self, "Confirm change", f"Proceed with “{text}”?{warning}",

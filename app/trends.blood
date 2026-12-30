@@ -6,7 +6,7 @@ priv fn chart_labels()->Vec<str> {
     ["Overview","Heart rate · bpm","SpO₂ · %","Systolic · mmHg","Diastolic · mmHg",
     "Respirations / min","EtCO₂ · mmHg","Temperature · °C","Pain · 0–10",
     "Glucose · mg/dL","Glucose · mmol/L","MAP · mmHg","Oxygen flow · L/min",
-    "Capillary refill · s","RASS","NIHSS","RACE"]
+    "Capillary refill · s","RASS","NIHSS","RACE","GCS total","Apgar"]
 }
 priv fn plot_val(v:chart.Vitals,i:u64)->str {
     match i {
@@ -15,21 +15,96 @@ priv fn plot_val(v:chart.Vitals,i:u64)->str {
         9=>if v.glucose_unit=="mg/dL"{v.glucose.clone()}else{""},
         10=>if v.glucose_unit=="mmol/L"{v.glucose.clone()}else{""},
         11=>v.map.clone(),12=>v.flow.clone(),13=>v.refill.clone(),14=>v.rass.clone(),
-        15=>v.nihss.clone(),16=>v.race.clone(),_=>""
+        15=>v.nihss.clone(),16=>v.race.clone(),17=>calc.gcs_total(v.eye,v.verbal,v.motor),_=>""
     }
 }
+priv struct TimedMarker{
+    id:u64
+    t:u64
+    label:str
+}
+
+// Never infer a performed intervention from a worksheet title or timestamp.
+priv fn intervention_marks(e:chart.Event)->Vec<TimedMarker>{
+    let out:Vec<TimedMarker>=[]
+    let k=resus_kind(e)
+    let rapid:Vec<str>=["CPR started","CPR stopped","ROSC","Rearrest","Shock delivered","Cardioversion delivered","Pacing started"]
+    let pace:Vec<str>=["Pacing started","Settings adjusted","Pacing stopped"]
+    if rapid.contains(k){
+        out.push(TimedMarker{id:e.id,t:e.t,label:k.clone()})
+    }else if has_med(e){
+        let m=std.json.decode<MedRecord>(e.structured) ?? return out
+        if m.status=="Administered"{
+            out.push(TimedMarker{id:e.id,t:sheet_datetime(m.more.performed) ?? 0,label:med_name(m)})
+        }
+    }else if e.kind=="Treatment worksheet" && sheet_record(e){
+        let rec=std.json.decode<SheetRecord>(e.structured) ?? return out
+        let title=rec.draft.title
+        if rec.keys.len()!=rec.draft.values.len() || title=="Note" || title=="12-lead ECG" || title=="Management plan" {return out}
+        let shocks=title=="Defibrillation" || title=="Synchronized cardioversion"
+        let pacing=title=="Transcutaneous pacing"
+        let performed=false
+        let time:u64=0
+        let times=Map.new<str,u64>()
+        let rows:Vec<str>=[]
+        for i in 0..rec.keys.len(){
+            let name=rec.keys[i]
+            let v=rec.draft.values[i]
+            if v==""{continue}
+            if name.ends_with(" / Care status") && v=="Performed"{performed=true}
+            if name.ends_with(" / Procedure time") || name.ends_with(" / Care time") || name.ends_with(" / Application time"){time=sheet_datetime(v) ?? 0}
+            if name.ends_with(" / Time"){times.insert(name.replace(" / Time",""),sheet_datetime(v) ?? 0)}
+            if shocks && name.ends_with(" / Delivery status") && v=="Delivered"{rows.push(name.replace(" / Delivery status",""))}
+            if pacing && name.ends_with(" / Observation type") && pace.contains(v){
+                rows.push(name.replace(" / Observation type",""))
+            }
+        }
+        for key in rows {out.push(TimedMarker{id:e.id,t:times.get_cloned(key) ?? 0,label:"$title · $key"})}
+        if rows.is_empty() && !shocks && performed {out.push(TimedMarker{id:e.id,t:time,label:title.clone()})}
+    }
+    out
+}
+
+priv struct TrendDatum {
+    id:u64
+    t:u64
+    value:str
+    detail:str
+}
+priv fn series_data(all:Vec<chart.Event>,metric:u64)->Vec<TrendDatum>{
+    let tool:u64=match metric {14=>5,15=>2,16=>0,17=>4,18=>3,_=>99}
+    let out:Vec<TrendDatum>=[]
+    for e in all{
+        if e.kind=="Vitals"{
+            let v=plot_val(e.vitals,metric)
+            if !v.is_empty(){out.push(TrendDatum{id:e.id,t:e.t,value:move v,detail:e.detail.clone()})}
+        }else if tool<6 && is_assessment(e){
+            let score=std.json.decode<ScoreForm>(e.structured) ?? continue
+            if score.tool!=tool{continue}
+            if timed_score(e,tool) is .Some(point){
+                out.push(TrendDatum{id:e.id,t:point.stamp,value:"${point.value}",detail:assessment_caption(e)})
+            }else{
+                out.push(TrendDatum{id:e.id,t:0,value:"",detail:assessment_caption(e)})
+            }
+        }
+    }
+    out.sort_by { a,b=>if a.t==b.t{a.id.cmp(b.id)}else{a.t.cmp(b.t)} }
+    out
+}
+
 priv fn plot_history(mut p:Page,all:Vec<chart.Event>,metric:u64){
     let readings:Vec<f64>=[]
     let stamps:Vec<u64>=[]
     let min_index:u64=0
     let max_index:u64=0
-    let entries:Vec<chart.Event>=[]
+    let entries=series_data(all,metric)
+    let markers:Vec<TimedMarker>=[]
+    for e in all{for marker in intervention_marks(e){markers.push(marker.clone())}}
+    markers.sort_by {a,b=>a.t.cmp(b.t)}
     let labels:Vec<str>=[]
-    for e in all {
-        if e.kind!="Vitals" {continue}
-        let val=plot_val(e.vitals,metric)
-        if val.is_empty(){continue}
-        entries.push(e.clone())
+    for e in entries {
+        if e.t==0{continue}
+        let val=e.value
         let n=std.num.parse_f64(val) ?? continue
         if !std.f64.is_finite(n){continue}
         readings.push(n)
@@ -57,14 +132,35 @@ priv fn plot_history(mut p:Page,all:Vec<chart.Event>,metric:u64){
         box(mut p,x,y,w,193,"#FFFFFF",12)
         text(mut p,x+14,y+9,w-24,24,"$count readings    /    ${labels[min_index]} – ${labels[max_index]}",15,650,"#18374A")
         for j in 0..3 {box(mut p,x+16,y+51+48*j,w-32,1,"#DFE9ED",0)}
+        for marker in markers{
+            if marker.t==0 || marker.t<first || marker.t>last {continue}
+            let tx=if first==last {0.5}else{(marker.t-first).to_f64()/(last-first).to_f64()}
+            let mx=x+16+((w-32).to_f64()*tx).to_u64()
+            box(mut p,mx-1,y+43,2,110,"#AE7543",1)
+        }
+        for e in all{
+            if e.kind!="Vitals" || metric>=14 || e.t<first || e.t>last || plot_val(e.vitals,metric)!="" {continue}
+            let tx=if first==last{0.5}else{(e.t-first).to_f64()/(last-first).to_f64()}
+            let mx=x+16+((w-32).to_f64()*tx).to_u64()
+            box(mut p,mx-3,y+151,6,4,"#869EAE",2)
+        }
         p.f.nodes.push(Node{k:"series",x:x+16,y:y+51,w:w-32,h:96,points:move points,color:"#067767"})
         text(mut p,x+14,y+158,w/2,24,chart.clock_utc(first),13,550,"#4D6577")
         text(mut p,x+w-88,y+158,85,24,chart.clock_utc(last),13,550,"#4D6577")
         p.y+=207
-        paragraph(mut p,"UTC · Time between points reflects elapsed time. Only numeric readings are plotted.",true)
+        paragraph(mut p,"UTC · Time between points reflects elapsed time. Gray ticks mark missing readings. Amber lines mark timed interventions.",true)
     }else{paragraph(mut p,"Two numeric readings of this measurement are needed for a graph.",true)}
     for i in 0..entries.len() {
         let e=entries[entries.len()-1-i]
-        row(mut p,"${chart.clock_utc(e.t)} UTC   /   ${plot_val(e.vitals,metric)}",e.detail,"open:${e.id}")
+        let label=if e.t==0{"Untimed or incomplete · #${e.id}"}else{"${chart.clock_utc(e.t)} UTC   /   ${e.value}"}
+        row(mut p,label,e.detail,"open:${e.id}")
+    }
+    if !markers.is_empty(){
+        heading(mut p,"Interventions")
+        for marker in markers{
+            if marker.t>0 && count>=2 && (marker.t<stamps[0] || marker.t>stamps[count-1]){continue}
+            let label=if marker.t==0{"No recorded care time"}else{"${sheet_utc(marker.t)} UTC"}
+            row(mut p,marker.label,label,"open:${marker.id}")
+        }
     }
 }

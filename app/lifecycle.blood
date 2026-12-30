@@ -1,0 +1,441 @@
+namespace station
+
+// The original detailed forms sit behind the quick-entry actions. Each has
+// its own raw draft. Only a deliberate save writes an event or amendment.
+priv struct DetailField {
+    label:str
+    kind:str
+    required:bool=false
+    opts:Vec<str>=[]
+    minimum:str=""
+    maximum:str=""
+}
+
+@derive(std.Json)
+priv struct DetailDraft {
+    schema:str="encounter-v1"
+    mode:str=""
+    form:u64=0
+    target:u64=0
+    revision:u64=0
+    link:u64=0
+    values:Vec<str>=[]
+    reason:str=""
+}
+
+@derive(std.Json)
+priv struct Encounter {
+    panel:str=""
+    current:u64=0
+    forms:Vec<DetailDraft>=[]
+    separate:bool=false
+    unsubmitted:chart.Vitals=chart.Vitals{}
+    prior_link:u64=0
+    member:str=""
+    rename:str=""
+    color:str=""
+    profile:bool=false
+    team:bool=false
+    note_first:bool=false
+    measurement:str=""
+}
+
+priv fn detail_valid(d:DetailDraft)->bool {
+    d.schema=="encounter-v1" && d.form<form_names().len() && d.values.len()<=form_fields(d.form).len()
+}
+priv fn encounter_valid(w:Encounter)->bool {
+    if w.forms.len()>40 || (w.panel=="entry" && w.current>=w.forms.len()){return false}
+    for d in w.forms {if !detail_valid(d){return false}}
+    true
+}
+priv fn encounter_draft(s:Desk)->bool {
+    for d in s.encounter.forms {if d.target>0 || d.link>0 || !d.reason.is_empty() || exam_any(d.values){return true}}
+    false
+}
+priv fn encounter_closed(c:chart.Chart)->bool {
+    let closed=false
+    for e in chart.effective(c){
+        if e.kind=="Run closed"{closed=true}
+        if e.kind=="Run reopened"{closed=false}
+    }
+    closed
+}
+priv fn entry_text(d:DetailDraft)->str {
+    let specs=form_fields(d.form)
+    let lines:Vec<str>=[]
+    for i in 0..d.values.len(){
+        if d.values[i]!="" {lines.push("${specs[i].label} · ${d.values[i]}")}
+    }
+    if d.reason!=""{lines.push("Reason left incomplete · ${d.reason}")}
+    std.text.join(lines,"\n")
+}
+priv fn encounter_audit(s:Desk)->str {
+    let parts:Vec<str>=[]
+    for d in s.encounter.forms {
+        if d.target!=0 || d.link!=0 || d.reason!="" || exam_any(d.values){
+            parts.push("${form_names()[d.form]}\n${entry_text(d)}")
+        }
+    }
+    std.text.join(parts,"\n")
+}
+
+priv fn is_detail(e:chart.Event)->bool{
+    if !e.structured.contains("encounter-v1"){return false}
+    let d=std.json.decode<DetailDraft>(e.structured) ?? return false
+    detail_valid(d) && form_names()[d.form]==e.kind
+}
+priv fn detail_open(mut s:Desk,form:u64,target:u64,mut f:Frame){
+    if form>=form_names().len(){return}
+    let d=DetailDraft{form,target}
+    if target>0 {
+        let e=chart.lookup(s.c,target) ?? return
+        if !is_detail(e){return}
+        d=std.json.decode<DetailDraft>(e.structured) ?? return
+        d.target=target
+        d.revision=chart.revisions(s.c,target).len()
+    }else if encounter_closed(s.c) && form!=13 {
+        f.notice="Case closed. Reopen it before starting a new record."
+        return
+    }
+    let k=s.encounter.forms.len()
+    for i in 0..k {
+        if s.encounter.forms[i].form==d.form && s.encounter.forms[i].target==target {k=i;break}
+    }
+    if k==s.encounter.forms.len(){
+        if k>=40{f.notice="Finish a pending form first.";return}
+        s.encounter.forms.push(move d)
+    }
+    navigate(mut s,"Handoff",mut f)
+    s.encounter.current=k
+    s.encounter.panel="entry"
+}
+
+priv fn form_remove(mut s:Desk,mut f:Frame){
+    let _=s.encounter.forms.remove(s.encounter.current) ?? return
+    s.encounter.panel=""
+    s.encounter.current=0
+    s.care.tab=0
+    f.reset=true
+}
+
+priv fn detail_error(spec:DetailField,val:str,now:u64)->str{
+    if spec.required && val.trim().is_empty(){return "Required"}
+    sheet_error(SheetField{section:"",label:spec.label.clone(),kind:spec.kind.clone(),opts:spec.opts.clone(),
+        hint:"",low:spec.minimum.clone(),high:spec.maximum.clone()},val,now)
+}
+priv fn outstanding(s:Desk)->u64{
+    let count=chart.pending_items(s.c).len()
+    for name in draft_names(s){if name!="Additional forms"{count+=1}}
+    for d in s.encounter.forms {
+        if d.form!=12 && (d.target>0 || d.link>0 || exam_any(d.values)){count+=1}
+    }
+    count
+}
+
+priv fn detail_save(mut s:Desk,now:u64,mut f:Frame) {
+    let d=s.encounter.forms[s.encounter.current]
+    let name=form_names()[d.form]
+    let fields=form_fields(d.form)
+    for i in 0..fields.len(){
+        let err=detail_error(fields[i],exam_field(d.values,i),now)
+        if !err.is_empty(){f.notice="${fields[i].label} · $err";return}
+    }
+    if !exam_any(d.values){f.notice="Enter an observation first.";return}
+    let first=exam_field(d.values,0)
+    let close=false
+    if d.form==12 {
+        if first=="" || first=="Select outcome"{f.notice="Choose an outcome.";return}
+        close=first!="Encounter ongoing" && first!="Ongoing resuscitation"
+        if close && (exam_field(d.values,7)=="" || exam_field(d.values,8)==""){
+            f.notice="Record the decision-maker and rationale to close.";return
+        }
+        if close && outstanding(s)>0 && d.reason.trim()==""{f.notice="Explain why work remains incomplete.";return}
+        if d.target>0 {
+            let e=chart.lookup(s.c,d.target) ?? return
+            let prior=std.json.decode<DetailDraft>(e.structured) ?? return
+            if first!=exam_field(prior.values,0){f.notice="Record a new disposition to change the outcome.";return}
+            close=false
+        }
+    }
+    if d.link>0 && (d.link==d.target || chart.lookup(s.c,d.link).is_none()){f.notice="Review the source link.";return}
+    let pending=false
+    if d.form==11{
+        let stage=exam_field(d.values,1)
+        pending=stage!="Reviewed" && stage!="Not obtained" && stage!="Cancelled"
+    }
+    if d.target==0 {d.mode=s.group.clone()}
+    let detail=entry_text(d)
+    let raw=std.json.encode(d)
+    if raw.len()>131072 || detail.len()>65536 {f.notice="Shorten this form. Draft retained.";return}
+    if d.target>0 {
+        if chart.revisions(s.c,d.target).len()!=d.revision || !chart.amend(mut s.c,d.target,now,name,detail) {
+            f.notice="Entry changed. Draft retained for review.";return
+        }
+    }else if chart.record_at(mut s.c,now,now,name,name,detail,pending)==0 {f.notice="Could not save this record.";return}
+    let last=s.c.events.len()-1
+    s.c.events[last].structured=move raw
+    s.c.events[last].link=d.link
+    s.c.events[last].pending=pending
+    if close {
+        if chart.record(mut s.c,now,"Run closed","Run closed",first)==0{
+            let _=s.c.events.pop() ?? return
+            f.notice="Two record slots are needed to close.";return
+        }
+        s.c.events[last+1].link=last+1
+    }
+    form_remove(mut s,mut f)
+    f.notice=if close{"Case closed"}else if pending{"Pending review"}else{"Recorded · $name"}
+}
+
+priv fn encounter_event(mut s:Desk,r:Request,mut f:Frame){
+    let a=r.act
+    let v=r.value.trim()
+    if v.len()>32768{f.notice="Text too long.";return}
+    if a=="case:time"{s.encounter.measurement=v.clone();return}
+    if a=="case:now"{s.encounter.measurement=sheet_utc(r.now);return}
+    if a=="case:note"{s.encounter.note_first=!s.encounter.note_first;f.reset=true;return}
+    if a=="case:scope"{s.c.profile.scope=v.clone();s.confirmed=false;return}
+    if a=="case:profile"{s.encounter.profile=!s.encounter.profile;return}
+    if a.starts_with("case:profile:"){
+        let i=std.num.parse_u64(a[13..]) ?? return
+        if i<chart.profile_keys().len(){exam_set(mut s.c.profile.details,i,v)}
+        return
+    }
+    if a.starts_with("case:team") || a.starts_with("confirm:case:team"){team_event(mut s,a,v,mut f);return}
+    if a=="confirm:case:reopen" && encounter_closed(s.c){
+        if chart.record(mut s.c,r.now,"Run reopened","Run reopened","Explicitly reopened for new entries")>0{
+            f.notice="Case reopened";f.reset=true
+        }
+        return
+    }
+    if a=="case:forms" || a=="case:back"{
+        navigate(mut s,"Handoff",mut f)
+        s.care.tab=0
+        if a=="case:forms"{s.encounter.panel="forms"}
+        return
+    }
+    if a=="case:edit"{detail_open(mut s,0,s.edit,mut f);return}
+    if a.starts_with("case:form:"){
+        let i=std.num.parse_u64(a[10..]) ?? return
+        detail_open(mut s,i,0,mut f)
+        return
+    }
+    if a.starts_with("case:continue:"){
+        let i=std.num.parse_u64(a[14..]) ?? return
+        if i>=s.encounter.forms.len(){return}
+        navigate(mut s,"Handoff",mut f)
+        s.encounter.current=i
+        s.encounter.panel="entry"
+        return
+    }
+    if s.encounter.panel!="entry" || s.encounter.current>=s.encounter.forms.len(){return}
+    let i=s.encounter.current
+    let d=s.encounter.forms[i]
+    if a=="confirm:case:discard"{form_remove(mut s,mut f);return}
+    if a=="confirm:case:save"{detail_save(mut s,r.now,mut f);return}
+    if a=="case:reason"{s.encounter.forms[i].reason=v.clone();return}
+    if a=="case:link"{
+        let id=std.num.parse_u64(v.split(" ")[0]) ?? 0
+        if id==0 || (chart.lookup(s.c,id).is_some() && (d.target==0 || id<d.target)){s.encounter.forms[i].link=id}
+        return
+    }
+    if a.starts_with("case:value:") || a.starts_with("case:now:"){
+        let now=a.starts_with("case:now:")
+        let field=std.num.parse_u64(if now{a[9..].clone()}else{a[11..].clone()}) ?? return
+        let specs=form_fields(d.form)
+        if field>=specs.len(){return}
+        let val=if now{sheet_utc(r.now)}else{v.clone()}
+        exam_set(mut s.encounter.forms[i].values,field,val)
+        let err=detail_error(specs[field],val,r.now)
+        if err!=""{f.notice="$err · Draft retained"}
+    }
+}
+
+priv fn details_page(mut p:Page,s:Desk) {
+    let names=form_names()
+    if s.encounter.panel=="forms" {
+        full(mut p,"Back to handoff","case:back",0)
+        for i in 0..s.encounter.forms.len(){
+            let d=s.encounter.forms[i]
+            if d.target>0 || exam_any(d.values) || d.reason!="" || d.link!=0{
+                let label=if d.target==0{"New entry"}else{"Correction #${d.target}"}
+                row(mut p,names[d.form],"$label · Resume draft","case:continue:$i")
+            }
+        }
+        let groups:Vec<str>=["Assessment & resuscitation","Interventions & investigations","Handoff & review","Detailed history & planning"]
+        for i in 0..names.len(){
+            if i==0{heading(mut p,groups[0])}
+            if i==8{heading(mut p,groups[1])}
+            if i==12{heading(mut p,groups[2])}
+            if i==14{heading(mut p,groups[3])}
+            full(mut p,names[i],"case:form:$i",if i==12{2}else{0})
+        }
+        return
+    }
+    let d=s.encounter.forms[s.encounter.current]
+    let fields=form_fields(d.form)
+    pair(mut p,"All forms","case:forms","Handoff","case:back")
+    heading(mut p,names[d.form])
+    if d.target>0 {paragraph(mut p,"Correcting #${d.target} · The original remains in history.",true)}
+    for i in 0..fields.len(){
+        let spec=fields[i]
+        let label=if spec.kind=="datetime-local"{"${spec.label} · UTC"}else{spec.label.clone()}
+        field(mut p,label,exam_field(d.values,i),"case:value:$i",spec.opts)
+        p.f.nodes[p.f.nodes.len()-1].input_kind=spec.kind.clone()
+        if spec.kind=="datetime-local"{full(mut p,"Use current time","case:now:$i",0)}
+    }
+    let choices:Vec<str>=[""]
+    let current=if d.link>0{"${d.link} · Missing source"}else{""}
+    let events=chart.effective(s.c)
+    for j in 0..events.len(){
+        let e=events[events.len()-j-1]
+        if d.target>0 && e.id>=d.target{continue}
+        let name="${e.id} · ${e.label}"
+        if e.id==d.link {current=name.clone()}
+        if choices.len()<41 || e.id==d.link{choices.push(move name)}
+    }
+    if choices.len()>1 || d.link>0{field(mut p,"Link to earlier event",current,"case:link",choices)}
+    let outcome=exam_field(d.values,0)
+    let close=d.form==12 && outcome!="" && outcome!="Select outcome" && outcome!="Encounter ongoing" && outcome!="Ongoing resuscitation" && d.target==0
+    if close{
+        let count=outstanding(s)
+        if count>0{
+            full(mut p,"Review unfinished work · $count","reviewWork",3)
+            field(mut p,"Reason left incomplete",d.reason,"case:reason",[])
+        }
+        paragraph(mut p,"Closing stops timers and blocks new entries. Corrections and debriefs remain available.",true)
+    }
+    let label=if close{"Close case"}else if d.target>0{"Save changes"}else{"Record"}
+    pair(mut p,"Discard","confirm:case:discard",label,"confirm:case:save")
+}
+
+priv fn profile_page(mut p:Page,s:Desk){
+    field(mut p,"Clinical scope",s.c.profile.scope,"case:scope",["","Unknown","General medical","Trauma","Critical care","Obstetric / perinatal","Neonatal","Cardiac arrest","Respiratory failure","Shock","Unstable arrhythmia","Post-ROSC","Other"])
+    full(mut p,if s.encounter.profile{"Hide details"}else{"More encounter details"},"case:profile",0)
+    if !s.encounter.profile{return}
+    let labels=chart.profile_keys()
+    for i in 0..labels.len(){
+        let opts:Vec<str>=match i {
+            1=>["","Unknown","Not applicable","Infant","Prepubertal child","Postpubertal adolescent"],
+            2=>["","Unknown","Single rescuer","Two or more rescuers"],
+            3|4=>["","Unknown","Yes","No"],
+            _=>[]
+        }
+        field(mut p,labels[i],exam_field(s.c.profile.details,i),"case:profile:$i",opts)
+    }
+}
+
+priv fn crew_colors()->Vec<str>{["Teal","Blue","Purple","Rose","Orange","Olive","Cyan","Red","Indigo","Brown"]}
+priv fn crew_color(value:str)->str{
+    let values:Vec<str>=["#00796B","#2459A6","#7543A3","#B33B66","#A65012","#637020","#087E99","#B53E36","#4B52AD","#795548"]
+    for i in 0..values.len(){if value==crew_colors()[i] || value==values[i]{return values[i].clone()}}
+    "#627880"
+}
+priv fn member_color(c:chart.Chart,name:str)->str{
+    for i in 0..c.crew.len(){
+        if c.crew[i]==name {
+            let color=exam_field(c.profile.colors,i)
+            return if color==""{crew_colors()[i%10].clone()}else{color}
+        }
+    }
+    ""
+}
+priv fn team_event(mut s:Desk,a:str,v:str,mut f:Frame){
+    if a=="case:team"{s.encounter.team=!s.encounter.team;return}
+    if a=="case:team:actor"{if v=="" || s.c.crew.contains(v){s.rapid.performer=v.clone()};return}
+    if a=="case:team:select"{
+        s.encounter.member=v.clone()
+        s.encounter.rename=v.clone()
+        s.encounter.color=member_color(s.c,v)
+        return
+    }
+    if a=="case:team:name"{s.encounter.rename=v.clone();return}
+    if a=="case:team:color" && crew_colors().contains(v){s.encounter.color=v.clone();return}
+    if a!="case:team:save" && a!="confirm:case:team:remove"{return}
+    let name=s.encounter.rename.trim()
+    let old=s.encounter.member
+    let index=s.c.crew.len()
+    for i in 0..s.c.crew.len(){if old==s.c.crew[i]{index=i;break}}
+    let removing=a=="confirm:case:team:remove"
+    if removing && index>=s.c.crew.len(){return}
+    if !removing {
+        if name.is_empty() || name.len()>160 || index>=20{f.notice="Use short initials. Up to 20 team members.";return}
+        for i in 0..s.c.crew.len(){
+            if i!=index && std.text.ascii_lower_str(name)==std.text.ascii_lower_str(s.c.crew[i]){f.notice="Team member already exists.";return}
+        }
+    }
+    while s.c.profile.colors.len()<s.c.crew.len(){s.c.profile.colors.push(crew_colors()[s.c.profile.colors.len()%10].clone())}
+    if removing{
+        let _=s.c.crew.remove(index) ?? return
+        let _=s.c.profile.colors.remove(index) ?? return
+    }else{
+        if index==s.c.crew.len(){s.c.crew.push("")}
+        s.c.crew[index]=name.clone()
+        let color=if s.encounter.color==""{crew_colors()[index%10].clone()}else{s.encounter.color.clone()}
+        exam_set(mut s.c.profile.colors,index,color)
+    }
+    if old!="" {
+        let next=if removing{""}else{name.clone()}
+        if s.rapid.performer==old{s.rapid.performer=next.clone()}
+        if s.c.recorder==old{s.c.recorder=next.clone()}
+        if s.fields[0]==old{s.fields[0]=next.clone()}
+    }
+    s.encounter.rename=""
+    s.encounter.member=""
+    s.encounter.color=""
+    f.notice="Roster updated"
+}
+priv fn team_page(mut p:Page,s:Desk){
+    full(mut p,if s.encounter.team{"Hide team"}else{"Manage team · ${s.c.crew.len()}"},"case:team",0)
+    if !s.encounter.team{return}
+    if !s.c.crew.is_empty(){
+        field(mut p,"Edit member · Clear for new",s.encounter.member,"case:team:select",rapid_crew(s))
+    }
+    field(mut p,"Initials",s.encounter.rename,"case:team:name",[])
+    field(mut p,"Color",s.encounter.color,"case:team:color",crew_colors())
+    if !s.encounter.member.is_empty(){
+        pair(mut p,"Remove","confirm:case:team:remove","Update member","case:team:save")
+    }else{full(mut p,"Add team member","case:team:save",1)}
+}
+
+priv fn restore_new_vitals(mut s:Desk) {
+    if !s.encounter.separate{return}
+    s.vit=s.encounter.unsubmitted.clone()
+    s.linked=s.encounter.prior_link
+    s.encounter.separate=false
+    s.encounter.unsubmitted=chart.Vitals{}
+    s.encounter.prior_link=0
+}
+
+priv fn apply_change(mut s:Desk,r:Request,mut f:Frame){
+    let a=r.act
+    if a==""{return}
+    if a=="confirm:new" || a=="import" || a.starts_with("confirm:restore:"){
+        change(mut s,r,mut f)
+        if s.upgrade<4 && f.reset {upgrade_blank(mut s,r.now)}
+        return
+    }
+    let prior=s.c.events.len()
+    let closed=encounter_closed(s.c)
+    if closed && (a=="timer" || a.starts_with("sheet:open:") || a.starts_with("resus:")){
+        f.notice="Case closed. Reopen from Handoff for new entries.";return
+    }
+    change(mut s,r,mut f)
+    if a=="weight" || a=="f:15"{
+        s.c.profile.basis=if s.fields[15]=="Unknown"{""}else{s.fields[15].clone()}
+    }
+    for i in prior..s.c.events.len(){
+        let e=s.c.events[i]
+        if e.target!=0 {continue}
+        if closed && e.kind!="Run reopened" && e.kind!="Debrief" && e.kind!="Note"{
+            s=std.json.decode<Desk>(r.state) ?? return
+            f.notice="Case closed. Reopen from Handoff for new entries."
+            return
+        }
+        if !s.rapid.performer.is_empty() && !chart.timer_event(e.kind){
+            let color=member_color(s.c,s.rapid.performer)
+            s.c.events[i].performer=s.rapid.performer.clone()
+            s.c.events[i].color=move color
+        }
+    }
+}

@@ -226,7 +226,7 @@ test('v59 export, correction projection, source retention and failed imports', t
     assert.match(tap('import', bad).notice, /invalid/i)
     assert.deepEqual(state(), before)
   }
-  tap('confirm:demo')
+  tap('confirm:new')
   go('Cases')
   tap('import', saved)
   go('Cases')
@@ -235,7 +235,9 @@ test('v59 export, correction projection, source retention and failed imports', t
 
 test('archive limit refuses replacement but allows swaps and removal', t => {
   const {go, tap, state, node} = desk(t)
-  const demo = state().c
+  go('Patient')
+  tap('title','First test')
+  const initial = state().c
   for (let i = 1; i <= 20; i++) {
     go('Cases')
     tap('confirm:new')
@@ -246,15 +248,15 @@ test('archive limit refuses replacement but allows swaps and removal', t => {
   assert.equal(before.archives.length, 20)
   assert.match(tap('confirm:new').notice, /full/i)
   assert.deepEqual(state(), before)
-  assert.equal(node('confirm:restore:0').text, demo.title)
+  assert.equal(node('confirm:restore:0').text, initial.title)
   tap('confirm:restore:0')
-  assert.deepEqual(state().c, demo)
+  assert.deepEqual(state().c, initial)
   assert.deepEqual(state().archives.at(-1), before.c)
   go('Cases')
   tap('confirm:drop:19')
   assert.equal(state().archives.length, 19)
   tap('confirm:new')
-  assert.deepEqual(state().archives.at(-1), demo)
+  assert.deepEqual(state().archives.at(-1), initial)
   assert.equal(state().c.events.length, 0)
   go('Cases')
   tap('confirm:new')
@@ -322,7 +324,7 @@ test('a recorded group or recorder alone is preserved when changing cases', t =>
     tap('confirm:new')
     assert.deepEqual(state().archives.at(-1), previous)
   }
-  assert.equal(state().archives.length, 3)
+  assert.equal(state().archives.length, 2)
 })
 
 test('ECG matches v59 lead order and choices, retains notes and leaves untouched leads blank', t => {
@@ -368,6 +370,11 @@ test('ECG matches v59 lead order and choices, retains notes and leaves untouched
 
 test('night mode sticks across case changes and preserves an amended vital draft', t => {
   const {go, tap, node, state} = desk(t)
+  for (const hr of ['91','92']) {
+    go('Vitals')
+    tap('v:0',hr)
+    tap('saveVitals')
+  }
   go('Vitals')
   tap('open:2')
   tap('editVitals')
@@ -422,7 +429,7 @@ test('field guide returns to the same form, with saved references outside the si
   tap('sheet:full')
   const before = state()
   const topics = JSON.parse(assets.Guide)
-  assert.equal(topics.length, 522)
+  assert.equal(topics.length, 639)
   tap('guide:open')
   assert.equal(state().section, 'Guide')
   const result = tap('query','Adenosine').nodes.find(n=>n.text.startsWith('Adenosine') && n.sub.startsWith('Drug cards') && n.act.startsWith('doc:'))
@@ -467,12 +474,19 @@ test('the active and paused CPR cycle remains visible while consulting a referen
 
 test('the phone dashboard opens time-scaled trends without mixing glucose units',t=>{
   const {go,tap,tick,node,state,visible}=desk(t,360)
+  assert(!node('trend:card:1'))
+  for (const hr of ['93','89','87','94','92','87']) {
+    tick(500)
+    go('Vitals')
+    tap('v:0',hr)
+    tap('saveVitals')
+  }
   assert(node('trend:card:1'))
   const chart=tap('trend:card:1').nodes.find(n=>n.k==='series')
   assert.equal(chart.points.length,12)
   assert.equal(chart.points[0],0)
   assert.equal(chart.points.at(-2),1)
-  assert.equal(node('trend:show').opts.length,17)
+  assert.equal(node('trend:show').opts.length,19)
   go('Cases')
   tap('confirm:new')
   for(const [delta,value,units] of [[0,'88','mg/dL'],[500,'6','mmol/L'],[500,'94','mg/dL'],[3000,'87','mg/dL']]) {
@@ -496,6 +510,11 @@ test('the phone dashboard opens time-scaled trends without mixing glucose units'
 
 test('complete workspace import keeps previous cases, editable drafts and exact corrected times', t=>{
   const a=desk(t), b=desk(t)
+  b.go('Patient')
+  b.tap('title','Earlier device')
+  a.go('Vitals')
+  a.tap('v:0','99')
+  a.tap('saveVitals')
   a.go('Patient')
   a.tap('title','Older simulation')
   a.go('Cases')

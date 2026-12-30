@@ -1,0 +1,131 @@
+namespace chart
+
+// These are draft projections only. They never enter Chart.events.
+@derive(std.Json)
+pub struct V59Work {
+    pub draft:Event
+    pub target:u64=0
+    pub revision:u64=0
+    pub raw:str=""
+    pub links:Vec<u64>=[]
+}
+
+priv fn object_text(d:std.json.DocNode)->str {
+    std.text.from_utf8_slice(d.raw_bytes()) ?? ""
+}
+
+priv fn dose_field(name:str)->str{
+    match name {
+        "amount"=>"Actual dose / rate", "units"=>"Dose units", "route"=>"Route", _=>name.clone()
+    }
+}
+
+// Event and worksheet drafts in the source are patches. Preserve omitted
+// values from the effective revision. Empty strings in the patch are clears.
+priv fn merged_work(base:std.json.DocNode,patch:std.json.DocNode,dose:bool)->str{
+    let seen=Set.new<str>()
+    let values:Vec<str>=[]
+    let updates=patch.fields()
+    while true {
+        let .Some(pair)=updates.next(patch) else {break}
+        let key=if dose {dose_field(pair.key_str())}else{pair.key_str()}
+        if key=="Weight basis (snapshot)" || key=="Mode" {continue}
+        values.push("${std.json.encode(key)}:${object_text(pair.value)}")
+        seen.insert(move key)
+    }
+    let old=base.fields()
+    while true {
+        let .Some(pair)=old.next(base) else {break}
+        let key=pair.key_str()
+        if !seen.contains(key) {values.push("${std.json.encode(key)}:${object_text(pair.value)}")}
+    }
+    "{${std.text.join(values,",")}}"
+}
+
+priv fn convert_work(kind:str,data:std.json.DocNode,originals:Map<str,u64>,id:u64,revision:u64)->V59Work{
+    let links=legacy_links(data,originals)
+    let e=if links is .Some(ids){legacy_row(kind,data,ids,std.u64.MAX,id)}
+        else{ Event{kind:kind.clone(),label:kind.clone(),detail:legacy_details(data)} }
+    V59Work{draft: move e,target:id,revision,raw:object_text(data),links:links ?? []}
+}
+
+priv fn v59_work(state:std.json.DocNode,c:Chart)->Vec<V59Work>{
+    let all:Vec<V59Work>=[]
+    let originals=Map.new<str,u64>()
+    let events=state.get("events") ?? return all
+    let records=events.elems()
+    let latest=Map.new<u64,str>()
+    let row:u64=0
+    while true {
+        let .Some(record)=records.next(events) else {break}
+        row+=1
+        if row>c.events.len(){return all}
+        if item(record,"type")!="Correction" {
+            originals.insert(item(record,"id"),row)
+            if record.get("data") is .Some(data){latest.insert(row,object_text(data))}
+        } else if record.get("replacement") is .Some(data){
+            latest.insert(c.events[row-1].target,object_text(data))
+        }
+    }
+    for section in ["flowDrafts","modalDrafts"] {
+        let drafts=state.get(section) ?? continue
+        if !drafts.is_object(){continue}
+        let fields=drafts.fields()
+        while true {
+            let .Some(pair)=fields.next(drafts) else {break}
+            if pair.value.is_object() && pair.value.len()>0 {
+                all.push(convert_work(pair.key_str(),pair.value,originals,0,0))
+            }
+        }
+    }
+    for section in ["medEntryDraft","weightDraft","medicationCalculator"] {
+        let draft=state.get(section) ?? continue
+        if !draft.is_object() || draft.len()==0 {continue}
+        let kind=match section {"medEntryDraft"=>"Medication","weightDraft"=>"Weight change",_=>"Calculator"}
+        all.push(convert_work(kind,draft,originals,0,0))
+    }
+    for section in ["differentialUi","diagnosticsUi"] {
+        let ui=state.get(section) ?? continue
+        let draft=ui.get("assessment") ?? continue
+        if !draft.is_object() || draft.len()==0 {continue}
+        let kind=if section=="differentialUi"{"Differential"}else{"Focused exam"}
+        all.push(convert_work(kind,draft,originals,0,0))
+    }
+    if state.get("pendingProcedureMedication") is .Some(pending){
+        let id=originals.get_cloned(item(pending,"worksheetId")) ?? 0
+        if id>0 && lookup(c,id).is_some(){
+            let history=revisions(c,id)
+            all.push(convert_work("Procedure medication",pending,originals,id,history[history.len()-1].id))
+        }
+    }
+    let vitals=state.get("vitalsAmendment")
+    let key=if vitals is .Some(amendment){item(amendment,"eventId")}else{""}
+    for section in ["eventDrafts","worksheetDrafts","doseDrafts","vitalsAmendment"] {
+        let drafts=state.get(section) ?? continue
+        if !drafts.is_object(){continue}
+        let fields=drafts.fields()
+        while true {
+            let .Some(pair)=fields.next(drafts) else {break}
+            if !pair.value.is_object() || pair.value.len()==0 {continue}
+            if section=="vitalsAmendment" && pair.key_str()!="draft"{continue}
+            let original=if section=="vitalsAmendment"{key.clone()}else{pair.key_str()}
+            let id=originals.get_cloned(original) ?? continue
+            let current=lookup(c,id) ?? continue
+            if section=="eventDrafts" && current.kind=="Vitals" && original==key {
+                if vitals is .Some(amendment) {
+                    if amendment.get("draft") is .Some(active){
+                        if object_text(active)==object_text(pair.value){continue}
+                    }
+                }
+            }
+            let text=latest.get_cloned(id) ?? continue
+            let base=std.json.Doc.parse_with(text,std.json.ParseOptions{max_depth:44}) ?? continue
+            let raw=merged_work(base.root(),pair.value,section=="doseDrafts")
+            let merged=std.json.Doc.parse_with(raw,std.json.ParseOptions{max_depth:44}) ?? continue
+            let history=revisions(c,id)
+            let revision=history[history.len()-1].id
+            all.push(convert_work(current.kind,merged.root(),originals,id,revision))
+        }
+    }
+    all
+}

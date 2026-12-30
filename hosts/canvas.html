@@ -11,9 +11,9 @@
 <meta name="theme-color" content="#0b1d2b">
 <title>Blood</title>
 <style>
-  body { margin:0; background:#f1f5f7; color:#142f40; font:16px system-ui; }
+  body { margin:0; background:#f1f5f7; color:#142f40; font:16px -apple-system,BlinkMacSystemFont,system-ui,Arial,sans-serif; }
   canvas { position:fixed; inset:0; margin:auto; touch-action:pan-y pinch-zoom; }
-  dialog { color:inherit; width:min(420px,80vw); padding:20px; border:0; border-radius:14px; }
+  dialog { font:inherit; color:inherit; width:min(420px,80vw); padding:20px; border:0; border-radius:14px; }
   dialog::backdrop { background:#102b3e99; }
   select,textarea { width:100%; box-sizing:border-box; margin:18px 0; padding:12px; font:inherit; border:1px solid #a5b9c4; border-radius:8px; }
   button { border:none; border-radius:8px; padding:12px 18px; background:#dfe9ed; color:inherit; font:inherit; }
@@ -24,6 +24,29 @@
   * { box-sizing:border-box; }
   [hidden] {display:none !important}
   body { overflow-anchor:none; }
+  canvas {touch-action:pan-y pinch-zoom; -webkit-tap-highlight-color:transparent; }
+  :root { --safe:env(safe-area-inset-bottom,0px); }
+  #clock {margin:14px 0; display:grid; gap:10px; grid-template-columns:1fr 1fr}
+  #stamp {grid-column:1/-1; width:100%; min-width:0; padding:10px; min-height:48px; background:transparent; color:inherit; border:1px solid #899faf; border-radius:8px; font:inherit}
+  #filter {font:inherit; padding:11px; border:1px solid #899faf; border-radius:9px;
+    margin-top:12px; width:100%; min-height:44px; color:inherit; background:transparent}
+  #menu.workspaces button {display:flex; align-items:center; gap:9px; min-width:0}
+  #menu.workspaces canvas {position:static; margin:0; flex-shrink:0}
+  #menu.workspaces .word {font-size:clamp(.85rem,3.8vw,.98rem); letter-spacing:-.01em}
+  @media(max-width:374px){#menu.workspaces button {gap:6px;padding-inline:6px}}
+  @media(max-width:909px) {
+    #menu.workspaces button {padding:10px 9px;min-height:50px}
+    #menu.workspaces {gap:7px}
+    #label {overflow-wrap:anywhere}
+    #menu.short button{text-align:center}
+    button {touch-action:manipulation; min-height:44px}
+    dialog:not(.quick):not(#device) {position:fixed; margin:auto; max-height:var(--available,86dvh); overflow:auto;}
+    dialog:not(.quick) form {max-height:unset}
+    dialog.quick {margin:auto auto calc(8px + var(--safe));}
+    textarea {min-height:48px; margin-block:12px; max-height:min(32dvh,180px)}
+    .actions {position:sticky; bottom:0; background:inherit;}
+    #voice {margin-bottom:10px}
+  }
   dialog { padding:18px; width:min(480px,94vw); max-height:88dvh; color:#18374a; }
   dialog form { display:flex; flex-direction:column; max-height:calc(88dvh - 36px); }
   .actions { display:flex; justify-content:space-between; gap:8px; }
@@ -50,16 +73,22 @@
   .night button[type=submit],.night #menu .picked { background:#72dcc0; color:#0b332f; }
   textarea { resize:vertical; background:transparent; color:inherit; font-size:1.05rem; }
   @media (max-width:909px) { output {bottom:76px} }
-  @media (max-width:550px) { dialog.quick { margin:auto auto 8px; max-height:88dvh; border-radius:18px; } }
+  @media (max-width:550px) { dialog.quick { margin:auto auto calc(8px + var(--safe)); max-height:88dvh; border-radius:18px; } }
 </style>
 <body>
 <canvas aria-label="Blood simulation" tabindex="0">Use a browser with Canvas and WebAssembly support.</canvas>
-<output role="status">Opening the fictional training workspace…</output>
+<output role="status">Opening Blood…</output>
 <dialog>
   <form method="dialog">
     <strong id="label"></strong>
     <textarea rows="3" aria-labelledby="label" autocomplete="off" spellcheck="false"></textarea>
+    <div id="clock" hidden>
+      <input id="stamp" type="datetime-local" aria-labelledby="label" step="1" autocomplete="off">
+      <button type="button" id="now">Now · UTC</button>
+      <button type="button" id="eraseTime">Clear time</button>
+    </div>
     <select aria-labelledby="label"></select>
+    <input id="filter" type="search" autocomplete="off" aria-label="Filter choices" placeholder="Filter choices" hidden>
     <div id="menu" hidden></div>
     <div id="voice" hidden>
       <button type="button" id="speech">Start dictation</button>

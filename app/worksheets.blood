@@ -36,6 +36,8 @@ priv struct FormSpec {
 
 @derive(std.Json)
 priv struct SheetDraft {
+    med_open:bool=false
+    med_pending:str=""
     area: str
     title: str
     values: Vec<str> = []
@@ -66,7 +68,7 @@ priv struct SheetView {
 }
 
 priv fn sheet_layout(form: FormSpec, draft: SheetDraft) -> Option<SheetView> {
-    if form.fields.is_empty() || draft.extra.len() > 40 { return .None }
+    if form.fields.is_empty() || draft.extra.len() > chart.sheet_row_limit() { return .None }
     let view = SheetView {}
     for f in form.fields {
         let name = if f.section.is_empty() { "Details" } else { f.section.clone() }
@@ -101,6 +103,7 @@ priv fn sheet_slot(s: Desk, form: FormSpec) -> u64 {
 
 priv fn recorded_fields(d: SheetDraft) -> u64 {
     let n = d.links.len()
+    if !d.med_pending.is_empty(){n+=1}
     for value in d.values {
         if !value.is_empty() && value != "Not recorded" { n += 1 }
     }
@@ -296,6 +299,7 @@ priv fn sheet_fields(mut p: Page, d: SheetDraft, layout: SheetView, active: u64,
         if !choices.is_empty() && !choices.contains("") { choices.insert(0, "") ?? () }
         if caption.len() > p.w / 8 { paragraph(mut p, caption, false) }
         field(mut p, caption, d.values[i], "sheet:field:$i", choices)
+        p.f.nodes[p.f.nodes.len()-1].input_kind=spec.kind.clone()
         sheet_suggestions(mut p, spec, i, d.values[i], quick)
         if !spec.hint.is_empty() && !quick { paragraph(mut p, spec.hint, true) }
         if spec.kind == "datetime-local" && !quick { paragraph(mut p, "YYYY-MM-DD HH:MM   /   UTC", true) }
@@ -356,6 +360,20 @@ priv fn sheets(mut p: Page, mut s: Desk, payload: str) {
     if d.target > 0 {
         paragraph(mut p, "Editing #${d.target} · Saving adds a revision.", true)
     }
+    if !s.c.source_v59.is_empty() {
+        for i in 0..layout.entries.len() {
+            if layout.entries[i].kind=="datetime-local" && !d.values[i].is_empty() {
+                paragraph(mut p, "Imported times keep their original clock. Check the time zone and convert to UTC before saving.", false)
+                break
+            }
+        }
+    }
+    let policy:Vec<str>=["First response evaluate / release","Patient restraint","Intubation","Supraglottic airway",
+        "Needle cricothyrotomy","Tracheostomy tube replacement","Oxygen/ventilation","Noninvasive ventilation"]
+    if d.area=="Operations" || policy.contains(d.title) {
+        full(mut p,"Related agency policies","agency:${d.title}",0)
+    }
+    if active<n {procedure_panel(mut p,s,d)}
     if active == n {
         full(mut p, "Back to entry", "sheet:edit", 0)
         paragraph(mut p, sheet_text(layout, d), false)
@@ -372,7 +390,17 @@ priv fn sheets(mut p: Page, mut s: Desk, payload: str) {
         }
     } else if quick {
         full(mut p, "Full worksheet", "sheet:full", 0)
+        let many = n > layout.base_count + 3
+        // Keep the last row closest to hand and all prior rows reachable.
+        // Adding a row explicitly selects it, including on a small phone.
+        if many {
+            let names:Vec<str>=[]
+            for i in layout.base_count..n {names.push(layout.sections[i].clone())}
+            let chosen = if active >= layout.base_count {active} else {n-1}
+            field(mut p,"Repeated rows  ·  ${names.len()}",layout.sections[chosen],"sheet:series",names)
+        }
         for i in layout.base_count..n {
+            if many && i != (if active >= layout.base_count {active} else {n-1}) {continue}
             heading(mut p, layout.sections[i])
             sheet_fields(mut p, d, layout, i, true)
             full(mut p, "Row details", "sheet:row:$i", 0)
@@ -407,6 +435,7 @@ priv fn sheets(mut p: Page, mut s: Desk, payload: str) {
 }
 
 priv fn sheet_event(mut s: Desk, r: Request, mut f: Frame) {
+    if r.act.starts_with("sheet:medreturn:") {return_procedure(mut s,r,mut f);return}
     if r.act == "sheet:reopen" && s.screen == "Timeline" { sheet_reopen(mut s, s.edit, mut f); return }
     if r.act.starts_with("sheet:jump:") {
         s.sheets.source = if s.screen == "Timeline" { s.edit } else { 0 }
@@ -450,6 +479,7 @@ priv fn sheet_event(mut s: Desk, r: Request, mut f: Frame) {
     let form = list[s.worksheet - 1]
     let slot = sheet_slot(s, form)
     if slot >= s.sheets.drafts.len() { return }
+    if r.act.starts_with("sheet:med:"){procedure_action(mut s,slot,r,mut f);return}
     let d = s.sheets.drafts[slot].clone()
     let .Some(layout) = sheet_layout(form, d) else { return }
     let n = layout.sections.len()
@@ -468,12 +498,23 @@ priv fn sheet_event(mut s: Desk, r: Request, mut f: Frame) {
         f.reset = true
         return
     }
-    if r.act == "sheet:link" {
-        if !r.value.starts_with("#") || d.links.len() >= 40 { return }
-        let id = to_index(r.value[1..].clone().split(" ")[0].clone())
+    if r.act == "sheet:series" && r.index < n-layout.base_count {
+        s.sheets.section = layout.base_count+r.index
+        s.sheets.quick = true
+        f.reset = true
+        return
+    }
+    if r.act == "sheet:link" || r.act=="sheet:byid" {
+        if d.links.len() >= chart.sheet_link_limit() { return }
+        let raw = r.value.trim()
+        let id = if raw.starts_with("#") {to_index(raw[1..].clone().split(" ")[0].clone())} else {to_index(raw)}
         if id != d.target && !d.links.contains(id) && chart.lookup(s.c, id) is .Some(_) {
             s.sheets.drafts[slot].links.push(id)
-        }
+        } else { f.notice = "Choose an active event that is not already linked." }
+        return
+    }
+    if r.act == "sheet:removeLink" && r.index>0 && r.index<=d.links.len() {
+        let _ = s.sheets.drafts[slot].links.try_remove(r.index-1)
         return
     }
     if r.act.starts_with("sheet:unlink:") {
@@ -503,8 +544,8 @@ priv fn sheet_event(mut s: Desk, r: Request, mut f: Frame) {
         return
     }
     if r.act.starts_with("sheet:add:") && i < form.rows.len() {
-        if d.extra.len() >= 40 {
-            f.notice = "A worksheet can contain up to 40 rows."
+        if d.extra.len() >= chart.sheet_row_limit() {
+            f.notice = "A worksheet can contain up to ${chart.sheet_row_limit()} rows."
             return
         }
         s.sheets.drafts[slot].extra.push(i)
@@ -533,6 +574,7 @@ priv fn sheet_event(mut s: Desk, r: Request, mut f: Frame) {
                 let reason = sheet_error(layout.entries[j], d.values[j], r.now)
                 if !reason.is_empty() {
                     s.sheets.section = layout.position[j]
+                    s.sheets.quick = false
                     f.notice = "${layout.entries[j].label} · $reason"
                     f.reset = true
                     return

@@ -1,7 +1,7 @@
 // After building station.wasm and assets.json, run with node --test tests/guide.mjs.
 // Exercise the actual Blood UI through its frame protocol. All data stays in memory.
 import assert from 'node:assert/strict'
-import {readFileSync} from 'node:fs'
+import {readFileSync,readdirSync} from 'node:fs'
 import {test} from 'node:test'
 
 const read = name => readFileSync(new URL('../build/' + name, import.meta.url))
@@ -59,7 +59,7 @@ function desk(t, width = 390) {
 }
 
 import {groups, convert, drip, strokeFilter, distance} from '../reference/v59/county-tools.mjs'
-import {countyDoseLevel, countyFormularyPage} from '../reference/v59/county-dose.mjs'
+import {countyDoseLevel, countyFormularyPage, countyRegimens, countyDoseResult} from '../reference/v59/county-dose.mjs'
 import {medicationCatalog} from '../reference/v59/med-catalog.mjs'
 const docs = name => JSON.parse(assets[name])
 const readJSON = name => JSON.parse(readFileSync(new URL('../reference/v59/' + name, import.meta.url)))
@@ -99,6 +99,7 @@ test('protocol scopes, source pages, drug levels and all county links match the 
 
 test('reader cross-links preserve search, provider choice, form and audit state', t=>{
   const {tap,state,node,visible}=desk(t,360)
+  tap('switch','Patient');tap('group','Adult')
   const chart=state().c
   tap('guide:open')
   tap('section','Protocols')
@@ -175,6 +176,7 @@ test('scratch conversions and tubing factors agree with v59 and leave the record
 
 test('stroke filter requires an explicit adult record and fresh glucose confirmation',t=>{
   const {tap,node,state}=desk(t)
+  tap('switch','Patient');tap('group','Adult')
   tap('guide:open')
   tap('guide:tool','Stroke destinations')
   assert(!node('guide:glucose'))
@@ -260,4 +262,299 @@ test('all 106 adult and pediatric reference views preserve labels across role fi
     }
     tap('guide:back')
   }
+})
+
+function openCounty(ui, mode, kg, provider, name) {
+  const {go,tap,node}=ui
+  go("Medication")
+  tap('group',mode)
+  tap('weight',String(kg))
+  tap('f:15','Measured')
+  tap('guide:open')
+  tap('section','Drug cards')
+  tap('guide:provider',provider)
+  if (name) {
+    tap('query',name)
+    const act='doc:'+(medicationCatalog.findIndex(m=>m.name===name)+1)
+    assert.equal(node(act).text,name)
+    tap(act)
+  }
+}
+
+test('every eligible county regimen matches the v59 volume result and requires explicit review',t=>{
+  const ui=desk(t,375)
+  const {tap,node,visible,state,step}=ui
+  let count=0
+  for (const [mode,kg] of [['Adult',70],['Pediatric',15]]) {
+    openCounty(ui,mode,kg,'Paramedic')
+    step('age','')
+    const chart=state().c
+    for (const [i,{name}] of medicationCatalog.entries()) {
+      if(i===25||i===50)tap('next')
+      tap('doc:'+(i+1))
+      const ctx={name,provider:'Paramedic',patient:{mode,weightKg:kg,weightBasis:'Measured'}}
+      const ref=countyRegimens(ctx)
+      for(const [j,r] of ref.entries()) {
+        const select='guide:regimen:'+j
+        assert.equal(!!node(select),!r.unavailable,name+' '+r.label)
+        if (r.unavailable)continue
+        tap(select)
+        assert(!node('guide:toMed'))
+        const input={index:r.index,route:r.routes[0],amountUnit:r.unit,amount:r.concentration||1,
+          volume:1,dose:r.values[0],age:true,order:true}
+        if(name==='Lidocaine, IO analgesia')input.amount=10
+        const expected=countyDoseResult(ctx,input)
+        assert(expected.ok,name)
+        tap('guide:route',input.route)
+        if(node('guide:dose'))tap('guide:dose',String(input.dose))
+        if(node('guide:stock')){
+          tap('guide:stock',String(input.amount))
+          tap('guide:ml',String(input.volume))
+        }
+        for(const check of ['guide:orderOK','guide:ageOK']){
+          if(!node(check))continue
+          assert(!node('guide:toMed'))
+          tap(check)
+        }
+        const result=visible()
+        assert(node('guide:toMed'),result)
+        if(expected.nonLiquid)assert.match(result,/No liquid conversion/)
+        else assert(result.includes(String(expected.result.volumeMl)+' mL'),name+' '+JSON.stringify(expected.result)+' '+result)
+        assert.deepEqual(state().c,chart)
+        tap('guide:change')
+        count++
+      }
+      tap('doc:0')
+    }
+    tap('guide:back')
+  }
+  assert(count>100)
+})
+
+test('county review guards provider, routes, strength, age, changed context and decimal precision', t=>{
+  const ui=desk(t,360)
+  const {tap,node,visible,step,state}=ui
+  openCounty(ui,'Pediatric',15,'AEMT','Epinephrine 0.1 mg/mL')
+  assert(!node('guide:regimen:0'))
+  tap('guide:provider','Paramedic')
+  tap('guide:regimen:0')
+  tap('guide:route','IV')
+  tap('guide:stock','1')
+  tap('guide:ml','1')
+  assert.match(visible(),/Strength mismatch/)
+  tap('guide:ml','10')
+  assert.match(visible(),/1.5 mL/)
+  assert(node('guide:toMed'))
+  tap('guide:stockUnit','micrograms')
+  assert.equal(node('guide:ml').text,'')
+  assert.equal(node('guide:stock').text,'')
+  assert(!node('guide:toMed'))
+  tap('guide:ml','1')
+  for (const value of ['0','.','1e2','100.','-10','100 mg','100.00000000000001']){
+    tap('guide:stock',value)
+    assert(!node('guide:toMed'))
+  }
+  tap('guide:stock','100')
+  assert(node('guide:toMed'))
+  tap('guide:route','IO')
+  assert(!node('guide:toMed'))
+  tap('guide:stock','0.1')
+  tap('guide:ml','1')
+  assert(node('guide:toMed'))
+  step('f:15','Estimated')
+  step('guide:toMed')
+  assert.equal(state().screen,'Library')
+  assert(!node('guide:toMed'))
+  tap('guide:back')
+  openCounty(ui,'Pediatric',12,'AEMT','Dextrose 10% (D10W)')
+  tap('guide:regimen:0')
+  tap('guide:route','IO')
+  assert(!node('guide:toMed'))
+  tap('guide:ioOK')
+  assert(node('guide:toMed'))
+  assert.match(visible(),/60 mL/)
+  tap('guide:back')
+  openCounty(ui,'Pediatric',20,'Paramedic','Glucagon')
+  for(let i=0;i<3;i++)assert(!node('guide:regimen:'+i))
+  assert(node('guide:regimen:3'))
+  tap('guide:back')
+  openCounty(ui,'Pediatric',28,'Paramedic','Droperidol (Inapsine)')
+  step('age','14')
+  tap('guide:regimen:0')
+  tap('guide:route','IV')
+  tap('guide:stock','1')
+  tap('guide:ml','1')
+  tap('guide:ageOK')
+  assert.match(visible(),/recorded age conflicts/)
+  assert(!node('guide:toMed'))
+})
+
+test('county route and indication transfer only to an unsaved draft, never an order or administration',t=>{
+  const ui=desk(t)
+  const {tap,state,node,visible}=ui
+  openCounty(ui,'Adult',110,'Paramedic','Ketamine (Ketalar)')
+  const chart=state().c
+  tap('guide:regimen:3')
+  tap('guide:route','IM')
+  tap('guide:stock','50')
+  tap('guide:ml','1')
+  for(const dose of ['329','401','1e2','']){tap('guide:dose',dose);assert(!node('guide:toMed'))}
+  tap('guide:dose','350')
+  assert.match(visible(),/7 mL/)
+  assert.match(visible(),/Exceeds label volume/)
+  tap('guide:toMed')
+  assert.equal(state().screen,'Medication')
+  const v=state().fields
+  assert.equal(v[32],'Ketamine (Ketalar)')
+  assert.equal(v[35],'IM')
+  assert.equal(v[37],'Behavioral emergency')
+  for(const i of [34,36,40,42,43])assert.equal(v[i],'')
+  assert(!state().med.extra.volume)
+  assert.deepEqual(state().c,chart)
+  tap('drug:status','Administered')
+  tap('drug:delivery','Bolus')
+  assert.equal(node('f:35').text,'IM')
+  tap('f:35','IV')
+  assert(!node('drug:review'))
+  tap('drug:detach')
+  assert.equal(state().med.source,'')
+  const draft=state().fields
+  tap('guide:drug:25')
+  tap('guide:regimen:3')
+  tap('guide:route','IM')
+  tap('guide:stock','50')
+  tap('guide:ml','1')
+  tap('guide:dose','350')
+  assert.match(tap('guide:toMed').notice,/Finish or discard/)
+  tap('guide:back')
+  assert.deepEqual(state().fields,draft)
+  assert.deepEqual(state().c,chart)
+})
+
+test('quick links, exact manual pages and map controls keep the patient chart unchanged',t=>{
+  const {tap,node,visible,state,step}=desk(t,360)
+  const chart=state().c
+  tap('guide:open')
+  tap('guide:browse:Protocols')
+  assert.deepEqual(tap('query','3').nodes.filter(n=>n.act.startsWith('doc:')&&n.act!=='doc:0').map(n=>n.act),['doc:1'])
+  tap('doc:1')
+  assert.equal(node('guide:pdf').sub,'1')
+  tap('doc:0')
+  assert.equal(node('query').text,'3')
+  tap('doc:0')
+  tap('guide:quick:Gravity drip')
+  assert(node('guide:volume'))
+  tap('guide:close')
+  tap('dir:open')
+  step('dir:coordinates','36.15,-115.18')
+  assert.match(visible(),/Position/)
+  const pin=tap('dir:map:+').nodes.find(n=>n.act.startsWith('dir:pin:'))
+  assert.equal(state().directory.zoom,2)
+  tap(pin.act)
+  tap('dir:map:focus')
+  assert.equal(state().directory.zoom,4)
+  tap('dir:map:fit')
+  tap('dir:map:W')
+  assert(state().directory.east<0)
+  const first=tap('dir:map:fit').nodes.find(n=>n.act.startsWith('doc:')&&n.act!=='doc:0')
+  assert.equal(state().directory.zoom,1)
+  assert.equal(state().directory.east,0)
+  assert(visible().includes(facilities.filter(s=>s.lat&&s.lng).length+' on map'))
+  tap(first.act)
+  for(const name of ['apple','google','call'])assert.equal(node('guide:'+name).sub,facilities[Number(first.act.slice(4))-1].id)
+  step('dir:clear')
+  assert(!state().guide.latitude&&!state().guide.longitude)
+  assert.deepEqual(state().c,chart)
+})
+
+test('a dose reference expands in place and survives its county guide detour',t=>{
+  const {tap,node,go,state,visible}=desk(t,375)
+  go('Medication')
+  tap('group','Adult')
+  tap('weight','70')
+  tap('f:15','Measured')
+  tap('query','Fentanyl')
+  const chart=state().c
+  tap('drug:ref:18')
+  assert.match(visible(),/70 micrograms/)
+  tap('guide:drug:18')
+  assert.match(visible(),/Fentanyl/)
+  tap('guide:back')
+  assert.equal(node('query').text,'Fentanyl')
+  assert.match(visible(),/70 micrograms/)
+  tap('drug:ref:18')
+  assert.doesNotMatch(visible(),/70 micrograms/)
+  assert.deepEqual(state().c,chart)
+})
+
+import {createEncounterBackup} from '../reference/v59/encounter-workflow.mjs'
+import {agencyTopicsForEncounter} from '../reference/v59/agency-context.mjs'
+
+test('case-specific agency references follow structured v59 worksheet and disposition selections only',t=>{
+  for (const [type,data] of [
+    ['Operations worksheet',{Worksheet:'Inter-facility transfer','Transfer status':'Cancelled'}],
+    ['Operations worksheet',{Worksheet:'Policy variance / medical control',Situation:'Documentation / equipment issue'}],
+    ['Operations worksheet',{Worksheet:'Public intoxication / mental health crisis','Disposition status':'Transported'}],
+    ['Treatment worksheet',{Worksheet:'First response evaluate / release',Disposition:'Refusal documented'}],
+    ['Treatment worksheet',{Worksheet:'First response evaluate / release',Disposition:'Care transferred'}],
+    ['Medication',{Drug:'Other','Other drug / fluid':'Versed',Status:'Prepared'}],
+    ['Medication',{Drug:'Other','Other drug / fluid':'Dilaudid',Status:'Withheld'}],
+    ['Airway & breathing',{Intervention:'Endotracheal tube'}],
+    ['Handoff / closure',{Outcome:'Stabilized / transferred'}],
+    ['Note',{Notes:'Versed Endotracheal tube Refusal documented'}],
+  ]){
+    const {tap,step}=desk(t)
+    const events=[{id:'entry',t:100,type,data}]
+    const source=JSON.stringify(createEncounterBackup({run:{Mode:'Adult'},team:[],events},{now:start}))
+    step('import',source)
+    step('guide:agency')
+    const found=tap('guide:relevant').nodes.filter(n=>n.act.startsWith('doc:')).map(n=>docs('Agency')[Number(n.act.slice(4))-1].code)
+    assert.deepEqual(found.sort(),agencyTopicsForEncounter(events).sort(),JSON.stringify(data))
+  }
+})
+
+import {createICD10Index, searchICD10} from '../reference/v59/icd10-search.mjs'
+test('ICD-10-CM supports reversed terms, short descriptions and optional provenance flags',t=>{
+  const {tap,state}=desk(t)
+  const rows=Array.from({length:19},(_,i)=>readJSON('data/icd10/codes-'+String(i+1).padStart(2,'0')+'.json')).flat()
+  const index=createICD10Index(rows)
+  const chart=state().c
+  tap('guide:open')
+  tap('section','Codes')
+  for (const query of ['breath shortness','R06.02','spcf enterocolitis','A7741']){
+    const hits=tap('query',query).nodes.filter(n=>n.act.startsWith('code:'))
+    const expected=searchICD10(index,query,{limit:25}).matches.map(x=>x.displayCode)
+    assert.deepEqual(hits.map(n=>n.act.split('\t')[0].slice(5)),expected,query)
+    if(query==='A7741')assert(hits[0].act.endsWith('\tY'))
+  }
+  assert.deepEqual(state().c,chart)
+})
+
+test('all 362 source pages are in the offline reader with stable chapter numbers',t=>{
+  const dir=new URL('../reference/v59/reference-pack/',import.meta.url)
+  const parts=readdirSync(dir).filter(x=>x.startsWith('part-')).sort().map(x=>JSON.parse(readFileSync(new URL(x,dir))))
+  const docs=JSON.parse(assets.Chapters), pages=[]
+  const chapters=parts.flatMap(x=>x.chapters)
+  assert.equal(chapters.length,219)
+  for (const [i,c] of chapters.entries()){
+    assert.equal(docs[i].title,c.title)
+    for(const p of c.pages){assert(docs[i].body.includes(p.text));pages.push(p.page)}
+  }
+  for(const k of ['assessment','supplements'])for(const p of parts.flatMap(x=>x[k])){
+    assert(docs.slice(219).some(d=>d.body===p.text && d.sub.endsWith('page '+p.page)))
+    pages.push(p.page)
+  }
+  assert.deepEqual(pages.sort((a,b)=>a-b),Array.from({length:362},(_,i)=>i+1))
+  const {go,tap,node,visible,state}=desk(t,375)
+  go('Library')
+  tap('section','Chapters')
+  for(const id of [220,336]){
+    const term=docs[id-1].sub
+    tap('query',term)
+    assert(node('doc:'+id))
+    tap('doc:'+id)
+    assert(visible().includes(docs[id-1].title))
+    tap('doc:0')
+  }
+  assert.equal(state().c.events.length,0)
 })

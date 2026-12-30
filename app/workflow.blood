@@ -27,9 +27,12 @@ priv fn restore_workspace(raw:str)->Option<Desk>{
 
 priv fn draft_names(s:Desk)->Vec<str>{
     let out:Vec<str>=[]
-    if s.vit!=(chart.Vitals {}) || s.linked>0 {out.push("Vitals")}
+    if !s.legacy.items.is_empty(){out.push("Imported edits")}
+    if encounter_draft(s){out.push("Additional forms")}
+    if s.vit!=(chart.Vitals {}) || s.linked>0 || s.vital_edit>0 || s.encounter.separate || !s.encounter.measurement.is_empty() {out.push("Vitals")}
     if has_ecg_draft(s) {out.push("ECG")}
     if has_med_draft(s) {out.push("Medication")}
+    if !s.fields[16].is_empty() || !s.fields[17].is_empty() || !s.fields[18].is_empty() || !s.fields[19].is_empty() || !s.fields[41].is_empty(){out.push("Calculator")}
     if !s.fields[2].is_empty() || !s.fields[3].is_empty(){out.push("Timeline")}
     for d in s.sheets.drafts {
         if recorded_fields(d)>0 && !out.contains(d.area) {out.push(d.area.clone())}
@@ -43,6 +46,8 @@ priv fn draft_names(s:Desk)->Vec<str>{
 
 priv fn crew(mut p:Page,s:Desk){
     if !s.c.crew.is_empty(){field(mut p,"Switch recorder",s.c.recorder,"crew:set",s.c.crew.clone())}
+    if !s.c.crew.is_empty(){field(mut p,"Performed by",s.rapid.performer,"case:team:actor",rapid_crew(s))}
+    team_page(mut p,s)
     full(mut p,"Add current recorder to team","crew:add",0)
     pair(mut p,"History","care:new:0","Reassessment","care:new:1")
 }
@@ -52,20 +57,32 @@ priv fn draft_report(s:Desk)->str {
     for e in s.c.events {
         let flag=if e.voided{"VOID"}else if e.pending{"PENDING"}else{"ENTRY"}
         let root=if e.target>0{"   revises #${e.target}"}else{""}
-        lines.push("#${e.id}$root   $flag   ${e.reason}\nEntered ${chart.clock_utc(e.entered)} UTC   /   ${e.author}\n${e.label}   ${e.detail}")
+        let who=if e.performer==""{""}else{"   /   Performed by ${e.performer}"}
+        lines.push("#${e.id}$root   $flag   ${e.reason}\nEntered ${sheet_utc(e.entered)} UTC   /   ${e.author}$who\nObserved ${sheet_utc(e.t)} UTC\n${e.label}   ${e.detail}")
     }
     lines.push("\nUNRECORDED WORK  /  excluded from the handoff")
     let names=draft_names(s)
     if names.is_empty() {lines.push("No open form drafts.")}else{
         lines.push(std.text.join(names,", "))
         if s.vit!=(chart.Vitals {}) {lines.push(chart.vital_summary(s.vit))}
+        if s.encounter.separate{lines.push("Held draft · ${chart.vital_summary(s.encounter.unsubmitted)}")}
+        if has_exam_draft(s){lines.push(exam_audit(s))}
+        if encounter_draft(s){lines.push(encounter_audit(s))}
         for line in ecg_summary(s.ecg) {lines.push(line.clone())}
         if !s.fields[2].is_empty() || !s.fields[3].is_empty(){lines.push("${s.fields[2]}   ${s.fields[3]}")}
         if !s.handoff.is_empty(){lines.push(s.handoff.clone())}
+        if s.encounter.measurement!=""{lines.push("Draft observation time · ${s.encounter.measurement} UTC")}
         for d in s.sheets.drafts {
             let n=recorded_fields(d)
-            if n>0 {lines.push("${d.title}   /   $n populated fields")}
+            if n>0 {
+                lines.push("${d.title}   /   $n populated fields")
+                for i in 0..d.values.len(){if !d.values[i].is_empty(){lines.push("Field ${i+1} · ${d.values[i]}")}}
+            }
         }
+        if has_care(s){lines.push(std.json.encode(s.care.current));for other in s.care.saved {lines.push(std.json.encode(other))}}
+        if has_med_draft(s){lines.push(std.json.encode(med_record(s)))}
+        if has_rapid(s){lines.push(rapid_detail(s.rapid.entry))}
+        if has_assessment(s){lines.push(std.json.encode(score_snapshot(s)));for other in s.assess.saved{lines.push(std.json.encode(other))}}
         lines.push("Export the case with drafts for all field values.")
     }
     std.text.join(lines,"\n")
@@ -132,6 +149,7 @@ priv fn last_review(c:chart.Chart)->Option<chart.Event> {
 priv fn handover(mut p:Page,s:Desk) {
     let pending=chart.pending_items(s.c)
     let drafts=draft_names(s)
+    if s.encounter.panel=="forms" || s.encounter.panel=="entry"{details_page(mut p,s);return}
     if s.care.tab==3 {care_page(mut p,s);return}
     if s.care.tab==2 {
         full(mut p,"Back to handoff","hand:home",0)
@@ -148,10 +166,14 @@ priv fn handover(mut p:Page,s:Desk) {
     if s.care.tab==1 {
         full(mut p,"Back to handoff","hand:home",0)
         heading(mut p,"Unrecorded drafts   /   ${drafts.len()}")
+        legacy_review(mut p,s)
         for name in drafts {
+            if name=="Imported edits"{continue}
+            if name=="Additional forms"{full(mut p,"Resume forms","case:forms",0);continue}
             if name=="Handoff" {
                 if !s.handoff.is_empty(){full(mut p,"Resume handoff","hand:edit",0)}
                 if has_care(s){full(mut p,"Resume documentation","care:resume",0)}
+                care_drafts(mut p,s)
             }else{full(mut p,"Resume $name","go:$name",0)}
         }
         heading(mut p,"Pending entries   /   ${pending.len()}")
@@ -162,6 +184,14 @@ priv fn handover(mut p:Page,s:Desk) {
         full(mut p,"Review    ·    ${pending.len()} pending    /    ${drafts.len()} drafts","reviewWork",3)
     }
     if !pending.is_empty() {full(mut p,"Filter pending in Timeline","pending",0)}
+    if encounter_closed(s.c) {
+        pair(mut p,"Debrief","case:form:13","Reopen case","confirm:case:reopen")
+        full(mut p,"All record forms","case:forms",0)
+    }else{
+        pair(mut p,"All forms","case:forms","Close case","case:form:12")
+        full(mut p,"Debrief","case:form:13",0)
+    }
+    full(mut p,"Agency review","guide:agency",0)
     pair(mut p,"Clinical problem","care:new:5","Management plan","care:new:6")
     pair(mut p,"Narrative","care:new:3","Disposition","care:new:4")
     pair(mut p,"Reassessment","care:new:1","Investigations","care:new:2")

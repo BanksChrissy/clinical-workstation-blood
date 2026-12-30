@@ -65,7 +65,8 @@ with sync_playwright() as p, TemporaryDirectory() as tmp:
         page.locator("textarea").press("Enter")
 
     assert current()["screen"] == "Overview"
-    assert page.evaluate("frame.nodes.filter(n => n.k==='plot').length") == 4
+    assert page.evaluate("frame.nodes.filter(n => n.k==='plot').length") == 0
+    assert not current()["c"]["events"] and not current()["c"]["title"]
     for name in page.evaluate("frame.nodes.filter(n => n.k==='nav').map(n=>n.text)"):
         click("go:" + name)
         assert current()["screen"] == name
@@ -114,7 +115,7 @@ with sync_playwright() as p, TemporaryDirectory() as tmp:
     down.value.save_as(path)
     assert json.loads(path.read_text())["state"]["title"] == "Fictional case Ω"
     choose("switch", "Cases")
-    click("confirm:demo")
+    click("confirm:new")
     choose("switch", "Cases")
     with page.expect_file_chooser() as upload:
         click("import")

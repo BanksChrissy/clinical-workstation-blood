@@ -39,9 +39,20 @@ priv fn known(raw: str) -> bool {
 }
 
 pub fn review(log: Log) -> Review {
+    review_entry(log,false)
+}
+
+// Missing v59 snapshots are immutable historical facts. Allow the editor
+// to correct the other fields, without accepting a new entry or deriving
+// any weight from the current chart.
+pub fn review_legacy(log: Log) -> Review {
+    review_entry(log,log.weight.is_empty() && log.basis.is_empty())
+}
+
+priv fn review_entry(log: Log, missing_snapshot: bool) -> Review {
     if !known(log.name) { return Review { error: "Enter the medication or fluid name." } }
     let w = card_weight(log.weight, log.basis)
-    if w <= 0.0 { return Review { error: "Enter weight in kg and choose Measured or Estimated." } }
+    if !missing_snapshot && w <= 0.0 { return Review { error: "Enter weight in kg and choose Measured or Estimated." } }
     if !log.status.is_empty() && !statuses().contains(log.status) {
         return Review { error: "Choose a valid status." }
     }
@@ -81,6 +92,7 @@ pub fn review(log: Log) -> Review {
         } else { pending = true }
     }
     if known(log.notes) { parts.push(log.notes.trim()) }
-    parts.push("${format_number(w)} kg · ${log.basis}")
+    if missing_snapshot { parts.push("Original weight unavailable") }
+    else { parts.push("${format_number(w)} kg · ${log.basis}") }
     Review { label: "${log.name.trim()} · $status", detail: std.text.join(parts, " / "), pending }
 }

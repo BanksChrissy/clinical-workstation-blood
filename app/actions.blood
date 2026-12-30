@@ -2,12 +2,13 @@ namespace station
 
 priv fn navigate(mut s:Desk,t:str,mut f:Frame) {
     if !pages().contains(t) {return}
-    if s.screen=="Library" && t!="Library" {s.guide=Guide{}}
+    if s.screen=="Library" && t!="Library" {s.guide=Guide{};s.care.picking=false}
     if s.screen=="Timeline" {
         s.timeline_search=s.query.clone()
         s.timeline_offset=s.offset
     }
     s.edit=0
+    s.encounter.panel=""
     go(mut s,t)
     if t=="Timeline" {
         s.query=s.timeline_search.clone()
@@ -24,22 +25,36 @@ priv fn write_entry(mut s:Desk,r:Request,mut f:Frame) {
         let err=chart.vital_error(s.vit)
         if !err.is_empty() {f.notice=err;return}
         if s.linked>0 && chart.lookup(s.c,s.linked).is_none(){f.notice="Source unavailable. Unlink before saving.";return}
+        let stamp=r.now
+        if s.vital_edit==0 && s.encounter.measurement!="" {
+            stamp=sheet_datetime(s.encounter.measurement) ?? {f.notice="Use YYYY-MM-DD HH:MM in UTC.";return}
+            if stamp==0 || stamp>r.now{f.notice="Choose a past measurement time.";return}
+        }
+        if s.vital_edit==0 && (s.group=="Adult" || s.group=="Pediatric"){s.vit.mode=s.group.clone()}
         let ok=if s.vital_edit>0{chart.amend_vitals(mut s.c,s.vital_edit,now,s.vit)}else{chart.record_vitals(mut s.c,now,s.vit)>0}
         if !ok {f.notice="Unable to record this vital set";return}
         if s.vital_edit==0 && s.linked>0 {
             let last=s.c.events.len()-1
             s.c.events[last].link=s.linked
         }
+        if s.vital_edit==0{
+            s.c.events[s.c.events.len()-1].t=stamp
+            s.encounter.measurement=""
+        }
         s.expanded_vitals=false
         s.vit=chart.Vitals {}
         s.linked=0
         s.vital_edit=0
-        f.notice="Vital set saved"
+        let resume=s.encounter.separate
+        restore_new_vitals(mut s)
+        f.notice=if resume{"Correction saved. New draft restored."}else{"Vital set saved"}
         navigate(mut s,"Overview",mut f)
     }else if a=="confirm:clearVitals" {
+        if s.vital_edit==0{s.encounter.measurement=""}
         s.vit=chart.Vitals {}
         s.linked=0
         s.vital_edit=0
+        restore_new_vitals(mut s)
         f.reset=true
     }else if a=="log" || a=="logPending" {
         let label=if s.fields[2].trim().is_empty(){s.fields[1].clone()}else{s.fields[2].trim()}
@@ -51,6 +66,8 @@ priv fn write_entry(mut s:Desk,r:Request,mut f:Frame) {
         s.fields[31]="All events"
         s.offset=0
         s.query=""
+        s.encounter.note_first=false
+        f.reset=true
         f.notice="Recorded #$id"
     }else if a.starts_with("open:") {
         let id=to_index(a[5..].clone())
@@ -63,13 +80,17 @@ priv fn write_entry(mut s:Desk,r:Request,mut f:Frame) {
     }else if a=="closeEdit" {
         s.edit=0
         f.reset=true
-    }else if a=="editVitals" {
+    }else if a=="editVitals" || a=="editWhileDraft" {
         if chart.lookup(s.c,s.edit) is .Some(e) {
             if e.kind!="Vitals"{return}
             if s.vital_edit!=s.edit {
-                if s.linked>0 || s.vit!=(chart.Vitals {}) {
-                    f.notice="Save or clear your Vitals draft first."
-                    return
+                if s.vital_edit!=0{f.notice="Finish the other correction first.";return}
+                if s.linked>0 || s.vit!=(chart.Vitals {}) || s.encounter.measurement!="" {
+                    if a!="editWhileDraft" {f.notice="Choose Edit separately to keep your current draft.";return}
+                    s.encounter.separate=true
+                    s.encounter.unsubmitted=s.vit.clone()
+                    s.encounter.prior_link=s.linked
+                    s.linked=0
                 }
                 s.vit=e.vitals.clone()
                 s.vital_edit=s.edit
@@ -97,6 +118,19 @@ priv fn write_entry(mut s:Desk,r:Request,mut f:Frame) {
     }
 }
 
+// Repeated New case taps must not fill the archive with copies of the
+// same inherited roster. Retain any new crew, metadata or unrecorded work.
+priv fn keep_case(s:Desk)->bool{
+    if !draft_names(s).is_empty() || s.rapid.performer!="" {return true}
+    if !chart.has_content(s.c){return false}
+    if s.c.crew.is_empty() || s.archives.is_empty(){return true}
+    let prior=s.archives[s.archives.len()-1]
+    let inherited=chart.fresh(s.c.opened)
+    inherited.crew=prior.crew.clone()
+    inherited.profile.colors=prior.profile.colors.clone()
+    s.c!=inherited
+}
+
 priv fn recovery(mut s:Desk,r:Request,mut f:Frame) {
     let a=r.act
     if a=="backup" || a=="pdf" || a=="report" || a=="source" {
@@ -122,25 +156,19 @@ priv fn recovery(mut s:Desk,r:Request,mut f:Frame) {
         }
         return
     }
-    let keep=chart.has_content(s.c) || !draft_names(s).is_empty()
+    let keep=keep_case(s)
     let next=blank(r.now)
-    if a=="confirm:demo" {next=example(r.now)}
-    else if a=="import" {
+    if a=="import" {
         if r.value.len()>25*1024*1024 {f.notice="Backup exceeds 25 MiB.";return}
         if r.value.contains("blood-full-workspace") {
             if restore_all(r.value,s,mut f) is .Some(t) {s=move t;return}
         }
-        if chart.restore(r.value) is .Some(c) {next.c=c;f.notice="Restored a Blood case"}
+        if chart.restore(r.value) is .Some(c) {next.c=c;next.fields[15]=if next.c.profile.basis.is_empty(){"Unknown"}else{next.c.profile.basis.clone()};f.notice="Restored a Blood case"}
         else if restore_workspace(r.value) is .Some(recovered) {next=move recovered; f.notice="Restored recorded entries and drafts"}
         else if chart.import_v59(r.value) is .Some(c) {
             let drafts=chart.v59_drafts(c)
-            next.fields[15]=drafts.weight_basis.clone()
-            next.vit=drafts.vit.clone()
-            next.handoff=drafts.handoff.clone()
-            if !drafts.narrative.is_empty(){
-                next.care=Care{current:CareEntry{id:3, values:[drafts.narrative.clone(),"",""]}}
-            }
             next.c=c
+            recover_v59(mut next,drafts)
             f.notice="Imported v59. Review retained source for drafts and structured details."
         }else{f.notice="Unrecognized or invalid backup. Existing case retained.";return}
     }else if a.starts_with("confirm:restore:") {
@@ -182,7 +210,11 @@ priv fn recovery(mut s:Desk,r:Request,mut f:Frame) {
         next.archived_forms.push(std.json.encode(saved))
     }
     if next.c.mode=="Adult" || next.c.mode=="Pediatric"{next.group=next.c.mode.clone()}
-    if a=="confirm:new"{next.screen="Patient"}
+    if a=="confirm:new"{
+        next.screen="Patient"
+        next.c.crew=s.c.crew.clone()
+        next.c.profile.colors=s.c.profile.colors.clone()
+    }
     s=move next
     f.reset=true
 }
@@ -190,9 +222,11 @@ priv fn recovery(mut s:Desk,r:Request,mut f:Frame) {
 priv fn change(mut s:Desk,r:Request,mut f:Frame) {
     let a=r.act
     if a.is_empty(){return}
+    if a.starts_with("legacy:"){legacy_event(mut s,r,mut f);return}
+    if a.starts_with("case:") || a.starts_with("confirm:case:"){encounter_event(mut s,r,mut f);return}
     if a=="archive:export" {export_workspace(s,mut f);return}
     if a=="import" || a=="backup" || a=="source" || a=="pdf" || a=="report" ||
-        a=="confirm:new" || a=="confirm:demo" || a.starts_with("confirm:restore:") || a.starts_with("confirm:drop:") {
+        a=="confirm:new" || a.starts_with("confirm:restore:") || a.starts_with("confirm:drop:") {
         recovery(mut s,r,mut f)
         return
     }
@@ -272,8 +306,9 @@ priv fn change(mut s:Desk,r:Request,mut f:Frame) {
         s.fields[31]=if a=="pending"{"Pending"}else{"All events"}
         s.query=""
         s.offset=0
+        s.encounter.note_first=a=="note"
         if a=="note"{s.fields[1]="Note"}
-    }else if a.starts_with("open:") || a=="closeEdit" || a=="editVitals" || a=="log" || a=="logPending" ||
+    }else if a.starts_with("open:") || a=="closeEdit" || a=="editVitals" || a=="editWhileDraft" || a=="log" || a=="logPending" ||
         a=="amend" || a=="retimeUTC" || a=="retime" || a=="resolve" || a=="confirm:void" || a=="confirm:undo" ||
         a=="saveVitals" || a=="confirm:clearVitals" {write_entry(mut s,r,mut f)}
     else if a.starts_with("drug:") {drug_event(mut s,r,mut f)}

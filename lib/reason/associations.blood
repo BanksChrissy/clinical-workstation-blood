@@ -48,6 +48,7 @@ priv fn detail(lines: Vec<str>, heading: str) -> str {
 pub struct Snapshot {
     pub gate: u64
     pub states: str
+    pub findings_only:bool=false
 }
 
 pub fn review(gate: u64, states: str, adult: bool) -> Vec<Candidate> {
@@ -55,12 +56,22 @@ pub fn review(gate: u64, states: str, adult: bool) -> Vec<Candidate> {
 }
 
 pub fn review_all(snapshots: Vec<Snapshot>, adult: bool) -> Vec<Candidate> {
+    review_with_evidence(snapshots,adult,[],[])
+}
+
+// Additional chart evidence is independent of explicit choices. A conflicting
+// observation remains visible and a duplicate still contributes only once.
+pub fn catalog() -> Vec<str> { finding_titles() }
+pub fn indexes(gate:u64) -> Vec<u64> { gate_numbers(gate) }
+pub fn mentions(gate:u64,id:str) -> bool { gate_refs(gate).split(",").contains(id) }
+pub fn review_with_evidence(snapshots: Vec<Snapshot>, adult: bool, observed:Vec<str>, chapters:Vec<str>) -> Vec<Candidate> {
     let context_ids: Set<str> = Set.new()
+    for id in chapters {context_ids.insert(id.clone())}
     let names = finding_titles()
     let status = Vec.filled<u64>(names.len(), 0)
     for snapshot in snapshots {
         for chapter in gate_refs(snapshot.gate).split(",") {
-            if !chapter.is_empty() { context_ids.insert(chapter.clone()) }
+            if !snapshot.findings_only && !chapter.is_empty() { context_ids.insert(chapter.clone()) }
         }
         let numbers = gate_numbers(snapshot.gate)
         for n in 0..numbers.len() {
@@ -70,7 +81,7 @@ pub fn review_all(snapshots: Vec<Snapshot>, adult: bool) -> Vec<Candidate> {
     let shortlisted = context_ids.clone()
     let refs = finding_refs()
     for n in 0..status.len() {
-        if status[n] == 1 {
+        if status[n] == 1 || observed.contains(names[n]) {
             for id in refs[n].split(",") { shortlisted.insert(id.clone()) }
         }
     }
@@ -89,11 +100,13 @@ pub fn review_all(snapshots: Vec<Snapshot>, adult: bool) -> Vec<Candidate> {
         for ref in columns[2].split(",") {
             let n = std.num.parse_u64(ref) ?? names.len()
             if n >= names.len() { continue }
+            let extra=observed.contains(names[n])
+            if status[n]==1 || extra {supporting.push(names[n].clone())}
             match status[n] {
-                1 => supporting.push(names[n].clone()),
+                1 => (),
                 2 => opposing.push(names[n].clone()),
                 3 => uncertain.push(names[n].clone()),
-                _ => missing.push(names[n].clone())
+                _ => {if !extra {missing.push(names[n].clone())}}
             }
         }
         let count = supporting.len()

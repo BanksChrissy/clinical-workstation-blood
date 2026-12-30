@@ -67,10 +67,10 @@ directly. No web server or browser is needed.
 
 | Command | Result |
 | --- | --- |
-| `make demo` | Open a temporary session using the built-in training case. |
+| `make demo` | Open a blank temporary workspace. |
 | `make run` | Open the local workspace with automatic saves in Qt's application data directory. |
 | `make run DESKTOP_ARGS="--data-dir ./my-training-data"` | Keep saves in a separate directory you choose. |
-| `make snapshot` | Render the built-in example to `build/overview.png` without a display or autosave. |
+| `make snapshot` | Render the blank overview to `build/overview.png` without a display or autosave. |
 
 For a custom Python interpreter, pass `PYTHON=/path/to/python` to Make.
 If Qt cannot open a display, check the graphical session and the Qt platform
@@ -113,7 +113,7 @@ Qt. Run individual targets to narrow a failure.
 | `test-parity` | Check generated medication data and compare selected Blood calculations, assessments and differential reviews with the v59 snapshot. |
 | `test-qt` | Exercise painting, input, autosave handling, navigation and export with the native library. |
 | `test-worksheets` | Exercise treatment and operations forms in the WebAssembly module. |
-| `test-flow` | Run end-to-end workstation, medication, guide, CPR and draft recovery scenarios. |
+| `test-flow` | Run workstation, medication, guide, CPR, assessment, import, closure and draft recovery scenarios. |
 
 Tests use synthetic records. Matching the earlier application does not
 establish clinical accuracy. The parity scripts build their own small Blood
@@ -135,7 +135,7 @@ the Python environment and autosaves alone.
 After `make web`, run the offline file test with a local Playwright installation.
 The file test opens a fresh browser context, simulates speech input and keeps
 its downloads in a temporary directory. The Pages test uses a loopback HTTP
-server, tests touch entry and switches the browser offline before reloading.
+server, checks phone widths and rotation, exercises touch entry, simulates a wake lock and tests draft recovery through online and offline reloads.
 The device test uses an isolated browser, mock manual and fictional local
 notes. The PDF test checks all four downloads and the Unicode print fallback.
 Install pdftotext to include independent text extraction when available.

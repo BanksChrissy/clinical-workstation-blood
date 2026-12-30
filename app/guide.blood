@@ -37,16 +37,22 @@ priv struct Guide {
     latitude:str=""
     longitude:str=""
     manual:bool=false
+    review:CountyDose=CountyDose{}
+    pathway:u64=0
 }
 
 priv fn guide_event(mut s:Desk,r:Request,mut f:Frame){
     let a=r.act
-    if (a=="guide:open" || a=="guide:agency") && s.screen!="Library" {
+    if (a=="guide:open" || a=="guide:agency" || a.starts_with("guide:drug:")) && s.screen!="Library" {
         let prior=Guide{origin:s.screen.clone(),edit:s.edit,query:s.query.clone(),
             item:s.item,worksheet:s.worksheet,offset:s.offset,collection:s.section.clone()}
         navigate(mut s,"Library",mut f)
         s.guide=move prior
         s.section=if a=="guide:agency"{"Agency"}else{"Guide"}
+        if a.starts_with("guide:drug:"){
+            let i=std.num.parse_u64(a[11..]) ?? return
+            if i<calc.meds().len(){s.section="Drug cards";s.item=i+1}
+        }
     }else if a=="guide:back" && s.screen=="Library" && pages().contains(s.guide.origin) {
         let prior=s.guide.clone()
         s.screen=prior.origin.clone()
@@ -72,8 +78,11 @@ priv fn guide_event(mut s:Desk,r:Request,mut f:Frame){
 }
 
 priv fn guide_result(mut s:Desk,r:Request,i:u64){
+    s.guide.review=CountyDose{}
+    s.guide.pathway=0
     if i==0 {
-        if s.section=="Facilities" && s.item>0 && !s.guide.results {s.item=0;return}
+        if s.item>0 && !s.guide.results && (s.section=="Facilities" ||
+            (!s.guide.trail.is_empty() && s.guide.trail[s.guide.trail.len()-1].section=="Guide")) {s.item=0;return}
         if !s.guide.trail.is_empty() {
             let d=s.guide.trail.pop() ?? return
             s.section=d.section.clone()
@@ -99,11 +108,81 @@ priv fn guide_result(mut s:Desk,r:Request,i:u64){
     }else{s.item=i}
 }
 
+priv fn guide_shortcuts(mut p:Page,s:Desk,docs:Vec<Document>) {
+    pair(mut p,"Protocols","guide:browse:Protocols","Dose & volume","guide:browse:Drug cards")
+    pair(mut p,"Agency policies","guide:browse:Agency","Renewal dates","guide:cert")
+    if !s.favorites.is_empty(){
+        heading(mut p,"Pinned references")
+        let n:u64=0
+        for i in 0..docs.len(){
+            let d=docs[i]
+            if s.favorites.contains("${d.category}:${d.code}"){
+                row(mut p,d.title,d.category,"doc:${i+1}")
+                n+=1
+                if n==3{break}
+            }
+        }
+    }
+    if s.group=="Adult" || s.group=="Pediatric" {
+        heading(mut p,"${s.group} quick access")
+        let pages:Vec<u64>=if s.group=="Adult"{[27,29,63,51,17,135]}else{[89,107,78,109,129,115]}
+        for page in pages{
+            for i in 0..docs.len(){
+                let d=docs[i]
+                if d.category=="Protocols" && d.page==page {
+                    row(mut p,d.title,d.sub,"doc:${i+1}")
+                    break
+                }
+            }
+        }
+    }
+    heading(mut p,"Common tools")
+    pair(mut p,"GCS","guide:quick:GCS","RACE","guide:quick:RACE")
+    pair(mut p,"Apgar","guide:quick:Apgar","NIHSS","guide:quick:NIHSS")
+    pair(mut p,"Gravity drip","guide:quick:Gravity drip","CPR tracker","guide:quick:CPR tracker")
+    heading(mut p,"Sources & settings")
+    field(mut p,"Provider level",s.directory.provider,"guide:provider",guide_providers())
+    if !docs.is_empty() && docs[0].category=="Protocols" && docs[0].page==1 {
+        row(mut p,docs[0].title,docs[0].sub,"doc:1")
+        for link in docs[0].links {
+            if link.url.starts_with("https://"){source_button(mut p,"${link.label}   ↗","guide:url",link.url)}
+        }
+    }
+    full(mut p,"Device settings","device",0)
+}
+
+priv fn matching_tool(t:str,q:str)->bool{
+    let tags=match t {
+        "RACE"=>"stroke",
+        "GCS"=>"Glasgow coma scale",
+        "Apgar"=>"newborn",
+        "NIHSS"=>"stroke",
+        "MSE"=>"mental status examination",
+        "RASS"=>"sedation agitation",
+        "BNP"=>"probability",
+        "Unit conversion"=>"weight temperature mass volume length",
+        "Gravity drip"=>"tubing gtt/min volume",
+        "Order calculator"=>"bolus infusion dose",
+        "Stroke destinations"=>"RACE glucose",
+        "CPR tracker"=>"resuscitation shock cycle",
+        _=>""
+    }
+    matches("$t $tags",q)
+}
+
 priv fn guide_index(mut p:Page,s:Desk,docs:Vec<Document>){
     field(mut p,"Search ${docs.len()} topics, drugs and sites",s.query,"query",[])
     pair(mut p,if s.guide.favorites{"All references"}else{"Saved  ·  ${s.favorites.len()}"},"guide:filter","Facility map","dir:open")
     field(mut p,"Field tools",s.guide.tool,"guide:tool",field_tools())
+    if s.query.is_empty() && !s.guide.favorites {guide_shortcuts(mut p,s,docs);return}
     let n:u64=0
+    let tools:u64=0
+    if !s.guide.favorites && s.offset==0 {
+        for t in field_tools(){
+            if matching_tool(t,s.query) {row(mut p,t,"Field tool","guide:quick:$t");tools+=1}
+        }
+        if matches("Certifications credentials expiration renewal calendar reminders",s.query){full(mut p,"Renewal dates","guide:cert",0);tools+=1}
+    }
     for i in 0..docs.len(){
         let d=docs[i]
         let pin=s.favorites.contains("${d.category}:${d.code}")
@@ -115,8 +194,8 @@ priv fn guide_index(mut p:Page,s:Desk,docs:Vec<Document>){
         }
         n+=1
     }
-    if n==0 {
-        paragraph(mut p,if s.guide.favorites{"No saved matches. Open an entry to save it here."}else{"No matches. Try a shorter term."},true)
+    if n==0 && tools==0 {
+        paragraph(mut p,if s.guide.favorites{"No saved matches. Open an entry to pin it here."}else{"No matches. Try a shorter term."},true)
     }
     pager(mut p,s,n)
 }
@@ -127,6 +206,10 @@ priv fn field_tools()->Vec<str>{
 
 priv fn guide_match(d:Document,q:str)->bool{
     if q.trim().is_empty(){return true}
+    if d.page>0 && d.end>=d.page {
+        let n:Option<u64>=try std.num.parse_u64(q.trim())
+        if n is .Some(page) {return d.page<=page && page<=d.end}
+    }
     let raw="${d.category} ${d.title} ${d.sub} ${d.tags}"
     if matches(raw,q){return true}
     let folded=raw.replace("-","").replace("/","").replace(".","").replace(" ","")
@@ -151,10 +234,21 @@ priv fn guide_follow(mut s:Desk,section:str,item:u64,mut f:Frame){
 
 priv fn guide_action(mut s:Desk,r:Request,mut f:Frame){
     let a=r.act
-    let v=r.value.trim()
-    if a=="guide:category" && protocol_categories().contains(v) {s.guide.category=v.clone();s.offset=0}
+    let v=if a.starts_with("guide:quick:"){a[12..].clone()}else{r.value.trim()}
+    if a.starts_with("guide:browse:") && s.section=="Guide" {
+        let target=a[13..].clone()
+        if sections().contains(target) && target!="Guide" {guide_follow(mut s,target,0,mut f)}
+    }else if a=="guide:reset"{
+        s.query=""
+        s.offset=0
+        s.directory=Directory{provider:s.directory.provider.clone()}
+        s.guide.category="All categories"
+        s.guide.catalog="All cards"
+        s.guide.relevant=false
+        f.reset=true
+    }else if a=="guide:category" && protocol_categories().contains(v) {s.guide.category=v.clone();s.offset=0}
     else if a=="guide:catalog" && drug_sources().contains(v) {s.guide.catalog=v.clone();s.offset=0}
-    else if a=="guide:provider" && guide_providers().contains(v) {s.directory.provider=v.clone()}
+    else if a=="guide:provider" && guide_providers().contains(v) {s.directory.provider=v.clone();s.guide.review=CountyDose{}}
     else if a=="guide:relevant" {s.guide.relevant=!s.guide.relevant;s.offset=0}
     else if a.starts_with("guide:link:") && s.item>0 {
         let docs=std.json.decode<Vec<Document>>(r.payload) ?? return
@@ -164,6 +258,8 @@ priv fn guide_action(mut s:Desk,r:Request,mut f:Frame){
         if i>=links.len(){return}
         let link=links[i]
         if link.id==0 || (!link.mode.is_empty() && link.mode!=s.group){return}
+        s.guide.review=CountyDose{}
+        s.guide.pathway=if link.to=="Drug cards"{docs[s.item-1].page}else{0}
         guide_follow(mut s,link.to,link.id,mut f)
     }else if a.starts_with("guide:sites:"){
         let tag=a[12..].clone()
@@ -171,7 +267,7 @@ priv fn guide_action(mut s:Desk,r:Request,mut f:Frame){
         if s.guide.tool=="Stroke destinations" && tag!=stroke_specialty(s){return}
         guide_follow(mut s,"Facilities",0,mut f)
         if s.section=="Facilities" {s.directory=Directory{specialty:tag.clone(),provider:s.directory.provider.clone()}}
-    }else if a=="guide:tool" && field_tools().contains(v){
+    }else if (a=="guide:tool" || a.starts_with("guide:quick:")) && field_tools().contains(v){
         let tools=reason.tools()
         tools.push("MSE")
         for i in 0..tools.len(){
@@ -191,6 +287,7 @@ priv fn guide_action(mut s:Desk,r:Request,mut f:Frame){
     else if a=="guide:minutes"{s.guide.minutes=v.clone()}
     else if a=="guide:factor"{s.guide.factor=v.clone()}
     else if a=="guide:glucose"{s.guide.glucose=v.clone()}
+    else if s.section=="Drug cards"{county_event(mut s,r,mut f)}
 }
 
 priv fn guide_units()->Vec<str>{["kg","lb","°C","°F","cm","in","mcg","mg","g","mL","L"]}

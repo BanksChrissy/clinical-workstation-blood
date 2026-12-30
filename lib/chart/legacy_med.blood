@@ -59,13 +59,15 @@ priv fn migrate_med(mut e: Event, d: std.json.DocNode) {
     let context = if withheld { med_value(d, "Indication / reason withheld") } else { med_value(d, "Context") }
     let name = if drug == "Other" { custom.clone() } else { drug.clone() }
     if !name.is_empty() { e.label = "$name · ${if status.is_empty() { "Status pending" } else { status.clone() }}" }
-    // Without a usable original snapshot the full imported text remains
-    // reviewable and correctable through the generic timeline editor.
-    if snapshot.len() != 2 || !calc.valid_weight(snapshot[0]) ||
-        (snapshot[1] != "Estimated" && snapshot[1] != "Measured") { return }
+    // Retain only a complete pair. A malformed or absent snapshot has
+    // no clinical default. The raw input is still available in source_v59.
+    let known = snapshot.len() == 2 && calc.valid_weight(snapshot[0]) &&
+        (snapshot[1] == "Estimated" || snapshot[1] == "Measured")
+    if !known && d.get("Drug").is_none() && d.get("Status").is_none() &&
+        d.get("Actual dose / rate").is_none() && d.get("Other drug / fluid").is_none() { return }
     let m = MigratedMed {
         mode: if mode == "Adult" || mode == "Pediatric" { mode } else { "Unspecified" },
-        weight: snapshot[0].clone(), basis: snapshot[1].clone(),
+        weight: if known { snapshot[0].clone() } else { "" }, basis: if known { snapshot[1].clone() } else { "" },
         drug: if drug.is_empty() { "Other" } else { drug }, custom: move custom,
         status: move status, context: move context, delivery: med_value(d, "Delivery"),
         dose: med_value(d, "Actual dose / rate"), unit: med_value(d, "Dose units"),
@@ -82,7 +84,7 @@ priv fn migrate_med(mut e: Event, d: std.json.DocNode) {
             missing: item(d, "Missing values")
         }
     }
-    let report = calc.review(calc.Log { name: move name, status: m.status.clone(), context: m.context.clone(),
+    let report = calc.review_legacy(calc.Log { name: move name, status: m.status.clone(), context: m.context.clone(),
         weight: m.weight.clone(), basis: m.basis.clone(), delivery: m.delivery.clone(), route: m.route.clone(),
         dose: m.dose.clone(), unit: m.unit.clone(), ordered: m.order_text.clone() })
     e.pending = report.pending || !report.error.is_empty() || item(d, "Details status") == "Pending"

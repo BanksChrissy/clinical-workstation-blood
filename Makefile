@@ -68,6 +68,7 @@ test-vm:
 	BLOOD_NO_VERDICT_CACHE=1 blood test --engine vm
 
 test-parity:
+	$(NODE) scripts/encounter-fields.mjs --check
 	$(NODE) lib/chart/generate-v59.mjs --check
 	$(NODE) lib/calc/generate-catalog.mjs --check
 	$(NODE) lib/calc/compare.mjs --wasm
@@ -86,6 +87,8 @@ test-flow: wasm
 	$(NODE) tests/rapid.mjs
 	$(NODE) tests/guide.mjs
 	$(NODE) tests/legacy.mjs
+	$(NODE) tests/lifecycle.mjs
+	$(NODE) tests/assessment.mjs
 
 clean:
 	$(RM) build/station.so build/station.dll build/station.dylib build/station.h \

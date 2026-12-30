@@ -2,7 +2,7 @@
 // not enter the case engine or the offline shell cache.
 const device=one('#device'), panel=one('#panel'), manualFile=one('#manual-input')
 const sources=new Set(['media.southernnevadahealthdistrict.org','www.southernnevadahealthdistrict.org',
-  'www.globalmedicalresponse.com','www.lvrhn.com','www.ncbi.nlm.nih.gov'])
+  'www.globalmedicalresponse.com','www.lvrhn.com','www.ncbi.nlm.nih.gov','www.openstreetmap.org'])
 let requestedPage=0
 function popup(title) {
   panel.replaceChildren()
@@ -102,14 +102,68 @@ manualFile.onchange=async()=>{
 }
 function openSource(raw) {
   const u=new URL(raw)
-  if (u.protocol!=='https:' || !sources.has(u.hostname) || u.username || u.password || u.port)
+  // Per-campus citations must exactly match the bundled directory URL.
+  const cited=()=>JSON.parse(packs.Facilities).some(d=>d.links.some(l=>l.url===raw))
+  if (u.protocol!=='https:' || (!sources.has(u.hostname)&&!cited()) || u.username || u.password || u.port)
     throw Error('Unavailable source link.')
   window.open(u.href,'_blank','noopener,noreferrer')
+}
+// The request lasts only for this session. A suspended page must ask again.
+let keepAwake=false, wakeLease=null, wakeRequest=0
+async function syncWake() {
+  const request=++wakeRequest
+  if (!keepAwake || document.hidden) {
+    const previous=wakeLease
+    wakeLease=null
+    await previous?.release()
+    return
+  }
+  if (wakeLease && !wakeLease.released) return
+  try {
+    const lease=await navigator.wakeLock.request('screen')
+    if(request!==wakeRequest || !keepAwake || document.hidden){await lease.release();return}
+    wakeLease=lease
+    lease.addEventListener('release',()=>{
+      if(wakeLease!==lease)return
+      wakeLease=null
+      if(!document.hidden) {
+        keepAwake=false
+        inform('Screen lock resumed. Check device power settings.')
+        if(device.open && one('#wake'))settings()
+      }
+    })
+  } catch {
+    if(request!==wakeRequest)return
+    keepAwake=false
+    throw Error('Cannot keep the screen awake on this device.')
+  }
+}
+document.addEventListener('visibilitychange',()=>{
+  if(keepAwake)syncWake().catch(error=>inform(error.message))
+})
+async function saveAndUpdate(){
+  const ready=()=>writable && !writing && saved && localStorage.getItem(key)===saved
+  if(!ready())throw Error('Check your active tabs and wait for this case to finish saving.')
+  if(!navigator.onLine)throw Error('Reconnect before checking for an update.')
+  if(!confirm('Save drafts on this device and reload Blood? Temporary location and dose confirmations will clear.'))return
+  const current=state
+  await persistSession(current)
+  if(!ready())throw Error('Could not verify the saved case. Reload canceled.')
+  const registration=await navigator.serviceWorker?.getRegistration('./')
+  if(registration)await registration.update()
+  if(!ready() || state!==current || !device.open)throw Error('Reload canceled. Check the saved case before trying again.')
+  location.reload()
 }
 function settings() {
   popup('Blood')
   line(writing?'Saving changes…':writable?'Saved on this device.':'Temporary session. Export before closing.')
   line(offlineReady?'Offline app ready.':'Offline access depends on this browser and its storage settings.')
+  if(navigator.wakeLock)option(keepAwake?'Allow screen to sleep':'Keep screen awake',async()=>{
+    keepAwake=!keepAwake
+    await syncWake()
+    if(device.open && one('#wake'))settings()
+  }).id='wake'
+  if(location.protocol.startsWith('http'))option('Save drafts & update',saveAndUpdate)
   option('Training and renewal dates',credentials)
   option('Offline protocol manual',()=>manualPanel())
   option('Save case including drafts',()=>{device.close();send('hand:workspace')})
@@ -123,7 +177,26 @@ function settings() {
   line('Simulation only. Use fictional data. Case files and browser storage are unencrypted.')
   option('Clear local data…',resetPanel)
 }
+let fixId=0
 function handleDevice(n) {
+  if(n.act==='guide:cert'){credentials().catch(e=>inform(e.message));return true}
+  if(['guide:apple','guide:google','guide:call'].includes(n.act)){
+    // Resolve only the public directory entry. Neither user coordinates nor
+    // text from the encounter are permitted in outgoing links.
+    const site=JSON.parse(packs.Facilities).find(d=>d.site_id===n.sub)
+    if(!site||!site.address){inform('Directory entry unavailable.');return true}
+    if(n.act==='guide:call'){
+      const digits=site.phone.replace(/[^0-9]/g,'')
+      if(digits.length===10 && confirm('Open the dialer for '+site.title+' at '+site.phone+'?'))location.href='tel:+1'+digits
+      return true
+    }
+    const destination=encodeURIComponent(site.address)
+    const link=n.act==='guide:apple'?'https://maps.apple.com/?daddr='+destination+'&dirflg=d':
+        'https://www.google.com/maps/dir/?api=1&destination='+destination+'&travelmode=driving'
+    window.open(link,'_blank','noopener,noreferrer')
+    return true
+  }
+  if (n.act==='dir:clear' || n.act==='dir:manual')fixId++
   if(n.act==='retimeUTC') {
     popup('Correct timestamp')
     line('Use UTC. The original entry and correction time stay in the audit history.')
@@ -140,10 +213,11 @@ function handleDevice(n) {
   if(n.act==='dir:locate'){
     if(!navigator.geolocation){inform('Location unavailable. Enter coordinates manually.');return true}
     if (!confirm('Use your location once to sort facilities on this device? Coordinates are excluded from saves and reports.'))return true
-    const original=JSON.parse(state).c.opened
+    const original=JSON.parse(state).c.opened, id=++fixId
     navigator.geolocation.getCurrentPosition(pos=>{
       const current=JSON.parse(state)
-      if(current.c.opened===original && current.screen==='Library' && current.section==='Facilities')
+      if(id===fixId && !document.hidden && current.c.opened===original && current.screen==='Library' &&
+          current.section==='Facilities' && !current.item)
         send('dir:coordinates',pos.coords.latitude+','+pos.coords.longitude)
     },()=>inform('Position unavailable. Enter coordinates manually.'),{timeout:12000,maximumAge:0})
     return true
@@ -171,8 +245,15 @@ function deviceInput(label,type='text',size=160) {
   box.append(field);panel.append(box)
   return field
 }
-device.addEventListener('close',()=>panel.replaceChildren())
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&device.open)device.close()})
+device.addEventListener('close',()=>{if(!device.open)panel.replaceChildren()})
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden)return
+  fixId++
+  if(device.open)device.close()
+  // Ephemeral coordinates are already stripped on disk. Hiding a tab must
+  // never replace a newer committed workspace with an in-memory snapshot.
+  if(frame?.resource==='Facilities')send('dir:clear','',0,false)
+})
 async function facilityNote(id) {
   if(!id||id.length>128)throw Error('A unique facility code is required.')
   popup('Private note · '+id)
@@ -187,6 +268,11 @@ async function facilityNote(id) {
     const plain=await readNote(id,record,pass.value)
     if(!field.isConnected)return
     field.value=plain; unlocked=true
+    pass.value=''
+    setTimeout(()=>{
+      if(field.isConnected){field.value=pass.value='';unlocked=false;device.close()}
+    },30000)
+    line('The note locks again in 30 seconds. Re-enter your passphrase to save changes.')
   })
   option('Save and lock',async()=>{
     if(!unlocked)throw Error('Unlock the saved note before editing it.')
@@ -247,8 +333,11 @@ let queued=null, writing=false
 function diskSnapshot(raw) {
   if(!raw.includes('"latitude"'))return raw
   const json=JSON.parse(raw)
-  if(!json.guide?.latitude && !json.guide?.longitude)return raw
-  json.guide.latitude=json.guide.longitude=''
+  const guide=json.guide
+  if(!guide || (!guide.latitude && !guide.longitude && !guide.glucose && !guide.review?.key))return raw
+  // Location, glucose checks and regimen confirmations apply only to this live review.
+  guide.latitude=guide.longitude=guide.glucose=''
+  delete guide.review
   return JSON.stringify(json)
 }
 async function restoreSession() {
@@ -338,4 +427,43 @@ function resetPanel(){
     localStorage.removeItem(key)
     location.reload()
   })
+}
+
+// Preserve v59's optional navigation tool. Only fixed routes and anchors are
+// exposed. Tool calls never return case contents or accept chart actions.
+function registerNavigation(){
+  if(!document.modelContext?.registerTool)return
+  const routes=new Map([
+    ['Overview',['Overview']],['Timeline',['Timeline']],['Medication entry',['Medication']],
+    ['History',['Patient','history']],['Primary survey',['Workup',null,'exam:tab:1']],
+    ['Diagnostics',['Library',null,'section','Diagnostics']],
+    ['Physical assessment',['Workup',null,'exam:tab:2']],['Vitals',['Vitals']],
+    ['Investigations',['Handoff','care:new:2']],['Clinical problems',['Handoff','care:new:5']],
+    ['Management',['Treatment']],['Operations',['Operations']],
+    ['Reassessment',['Handoff','care:new:1']],['Encounter record',['Handoff']],
+    ['Narrative',['Handoff','care:new:3']],['Handoff',['Handoff','hand:edit']],
+    ['Medication calculator',['Calculator']],['Patient weight',['Patient','weight']],
+    ['Interventions',['Resuscitation']],['Finish details',['Handoff','reviewWork']],
+    ['H’s & T’s',['Resuscitation','f:49']],['Post-ROSC',['Resuscitation','case:form:7']],
+    ['Reference',['Library',null,'section','Guide']]
+  ])
+  const tool={
+    name:'open_record_section',title:'Open record section',
+    description:'Navigate to a Blood workspace without recording an event.',
+    inputSchema:{type:'object',properties:{section:{type:'string',enum:[...routes.keys()]}},required:['section'],additionalProperties:false},
+    annotations:{readOnlyHint:false,untrustedContentHint:false},
+    execute(request){
+      if(!request || Object.keys(request).length!==1 || !Object.hasOwn(request,'section') || !routes.has(request.section))
+        throw Error('Unknown section.')
+      if(promptBox.open || device.open)throw Error('Finish or cancel the open dialog first.')
+      const [screen,target,tab,value]=routes.get(request.section)
+      send('go:'+screen)
+      if(frame.section!==screen)throw Error('Unable to open that section.')
+      if(tab)send(tab,value)
+      const node=target && frame.nodes.find(n=>n.act===target)
+      scrollTo(0,node?Math.max(0,node.y*scale-100):0)
+      return {section:request.section}
+    }
+  }
+  try{Promise.resolve(document.modelContext.registerTool(tool)).catch(()=>{})}catch{}
 }

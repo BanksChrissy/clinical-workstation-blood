@@ -1,0 +1,309 @@
+namespace station
+
+// Competing drafts never displace an open form. They remain individually
+// reviewable, separate from the clinical record and saved with the workspace.
+@derive(std.Json)
+priv struct LegacyWork {
+    items:Vec<chart.V59Work>=[]
+    selected:u64=0
+    confirm:bool=false
+}
+
+priv fn load_original_exam(mut s:Desk,kind:str,d:std.json.DocNode)->bool{
+    if kind=="Primary survey" {
+        if s.exam.primary!="" || exam_any(s.exam.notes){return false}
+        let picks=""
+        let labels=primary_labels()
+        for i in 0..5{
+            let v=original_value(d,labels[i])
+            let pick=original_pick(primary_options(i),v)
+            if pick==0 && v!="" && v!="Not assessed"{return false}
+            picks=reason.choose(picks,i,pick)
+        }
+        let notes:Vec<str>=[]
+        for i in 5..8{
+            let note=original_value(d,labels[i])
+            if note.len()>4096{return false}
+            notes.push(move note)
+        }
+        s.exam.primary=move picks
+        s.exam.notes=move notes
+        return true
+    }
+    if kind=="Focused exam" || kind=="Differential" {
+        if exam_any(s.marks){return false}
+        let marks=original_marks(d)
+        let notes=original_value(d,"customNotes")
+        if notes.len()>4096 || !s.exam.note.is_empty(){return false}
+        if notes.is_empty() && !exam_any(marks){return false}
+        s.exam.note=move notes
+        s.exam.touched=true
+        s.marks=move marks
+        s.exam.global=[]
+        if original_value(d,"selection")=="global" || kind=="Differential"{
+            for i in 0..s.marks.len(){if !s.marks[i].is_empty(){s.exam.global.push(i)}}
+        }
+        for i in 0..s.marks.len(){if !s.marks[i].is_empty(){s.gate=i;break}}
+        return true
+    }
+    if kind!="Diagnostic assessment" || exam_any(s.exam.documents){return false}
+    let values:Vec<str>=[]
+    for label in exam_fields(){
+        let v=original_value(d,label)
+        if v.len()>4096{return false}
+        values.push(move v)
+    }
+    if !exam_any(values){return false}
+    s.exam.documents=move values
+    true
+}
+
+priv fn legacy_calculator(mut s:Desk,d:std.json.DocNode)->bool{
+    // The calculator is independent of a recorded dose. Reject an unknown
+    // weight basis or a missing unit rather than accepting editor defaults.
+    for i in [16u64,17,18,19,41]{if !s.fields[i].is_empty(){return false}}
+    let per=original_value(d,"perKg")
+    if per!="true" && per!="false"{return false}
+    let keys:Vec<str>=["delivery","doseUnit","concentrationUnit","timeUnit","dose","durationMinutes",
+        "concentrationAmount","concentrationVolume","medication"]
+    let ids:Vec<u64>=[10,11,12,13,16,17,18,19,41]
+    for i in 0..keys.len(){s.fields[ids[i]]=original_value(d,keys[i])}
+    if s.fields[41]=="Other medication"{s.fields[41]=original_value(d,"customMedication")}
+    s.fields[14]=if per=="true"{"Yes"}else{"No"}
+    true
+}
+
+priv fn attach_work(mut s:Desk,work:chart.V59Work,active:bool)->str{
+    let doc=std.json.Doc.parse_with(work.raw,std.json.ParseOptions{max_depth:44}) ?? return ""
+    let data=doc.root()
+    let target=work.target
+    let e=work.draft.clone()
+    let prior=chart.Event{}
+    let count:u64=0
+    if target>0 {
+        prior=chart.lookup(s.c,target) ?? return ""
+        if sheet_revision(s.c,target)!=work.revision{return ""}
+        if e.kind=="Procedure medication" && prior.kind=="Treatment worksheet" {
+            let name=original_value(data,"name")
+            if name.is_empty(){name="Other"}
+            if name!="Other" && !calc.meds().contains(name){return ""}
+            let original=std.json.decode<SheetRecord>(prior.structured) ?? return ""
+            if !supports_procedure_drugs(original.draft.title){return ""}
+            let slot=s.sheets.drafts.len()
+            for i in 0..slot{if s.sheets.drafts[i].target==target{slot=i;break}}
+            if slot==s.sheets.drafts.len(){
+                let d=original.draft.clone()
+                d.target=target
+                d.revision=work.revision
+                s.sheets.drafts.push(move d)
+            }
+            s.sheets.drafts[slot].med_pending=move name
+            s.sheets.drafts[slot].med_open=true
+            return "Treatment"
+        }
+        if e.kind!=prior.kind{return ""}
+        count=chart.revisions(s.c,target).len()
+    }
+    let mode=if target==0{s.c.mode.clone()}else if prior.kind=="Vitals"{prior.vitals.mode.clone()}
+        else if is_assessment(prior){(std.json.decode<ScoreForm>(prior.structured) ?? return "").mode.clone()}
+        else if is_care(prior){(std.json.decode<CareEntry>(prior.structured) ?? return "").mode.clone()}else{""}
+    enrich_original(mut e,data,mode,work.links)
+    if sheet_record(e) && target>0 && sheet_record(prior){
+        let record=std.json.decode<SheetRecord>(e.structured) ?? return ""
+        let old=std.json.decode<SheetRecord>(prior.structured) ?? return ""
+        if record.form!=old.form || record.draft.title!=old.draft.title{return ""}
+        for d in s.sheets.drafts {if d.target==target{return ""}}
+        let draft=record.draft.clone()
+        draft.target=target
+        draft.revision=work.revision
+        s.sheets.drafts.push(move draft)
+        return record.draft.area.clone()
+    }
+    if e.kind=="Vitals" && target>0 {
+        if s.vital_edit>0 || s.linked>0 || s.vit!=(chart.Vitals{}){return ""}
+        s.vit=e.vitals.clone()
+        s.vital_edit=target
+        return "Vitals"
+    }
+    if e.kind=="Medication" && has_med(e){
+        if has_med_draft(s) || !s.fields[32].is_empty(){return ""}
+        let m=std.json.decode<MedRecord>(e.structured) ?? return ""
+        if target>0 {
+            let old=std.json.decode<MedRecord>(prior.structured) ?? return ""
+            s.med.edit=target
+            s.med.previous=std.json.encode(prior)
+            s.med.mode=old.mode.clone()
+            s.med.weight=old.weight.clone()
+            s.med.basis=old.basis.clone()
+        }else{
+            let w=original_value(data,"Patient weight (kg)")
+            let b=original_value(data,"Patient weight basis")
+            if (!w.is_empty() && w!=s.c.weight) || ((b=="Measured" || b=="Estimated") && b!=s.fields[15]) {return ""}
+        }
+        med_load(mut s,m)
+        return "Medication"
+    }
+    if is_detail(e) {
+        if s.encounter.forms.len()>=40 || target>0 && !is_detail(prior){return ""}
+        let d=std.json.decode<DetailDraft>(e.structured) ?? return ""
+        for other in s.encounter.forms{if other.form==d.form && other.target==target{return ""}}
+        d.target=target
+        d.revision=count
+        if active{s.encounter.current=s.encounter.forms.len()}
+        s.encounter.forms.push(move d)
+        return "Additional forms"
+    }
+    if is_assessment(e){
+        let score_form=std.json.decode<ScoreForm>(e.structured) ?? return ""
+        if !form_valid(score_form) || target>0 && !is_assessment(prior){return ""}
+        if score_form.tool==assess_index(s) && used_score(score_snapshot(s)){return ""}
+        for pending in s.assess.saved{if pending.tool==score_form.tool{return ""}}
+        score_form.target=target
+        score_form.revision=count
+        if active || !used_score(score_snapshot(s)){
+            choose_score(mut s,score_form.tool)
+            load_score(mut s,score_form)
+        }else{s.assess.saved.push(move score_form)}
+        return "Scores"
+    }
+    if is_care(e){
+        let entry=std.json.decode<CareEntry>(e.structured) ?? return ""
+        if !valid_care_entry(entry) || target>0 && !is_care(prior){return ""}
+        if care_active(s){
+            if active || target>0 || s.care.current.id==entry.id || s.care.saved.len()>=6 {return ""}
+            for old in s.care.saved{if old.id==entry.id{return ""}}
+            s.care.saved.push(move entry)
+        }else{
+            s.care.current=move entry
+            s.care.event=target
+            s.care.revision=count
+            if target>0{s.care.prior=prior.structured.clone()}
+        }
+        return "Handoff"
+    }
+    if target>0{return ""}
+    if active && (e.kind=="Run details" || e.kind=="Weight change"){
+        if encounter_closed(s.c){return ""}
+        let weight_key=if e.kind=="Weight change"{"weight"}else{"Weight (kg)"}
+        let basis_key=if e.kind=="Weight change"{"basis"}else{"Weight basis"}
+        let weight=original_value(data,weight_key)
+        let basis=original_value(data,basis_key)
+        let mode_value=original_value(data,"Mode")
+        if !weight.is_empty() && !calc.valid_weight(weight){return ""}
+        if basis!="" && basis!="Unknown" && basis!="Measured" && basis!="Estimated"{return ""}
+        if mode_value!="" && mode_value!="Adult" && mode_value!="Pediatric"{return ""}
+        if data.get(weight_key).is_some(){
+            s.c.weight=weight.clone()
+            s.fields[15]=if basis!="" && weight!=""{basis.clone()}else{"Unknown"}
+            s.c.profile.basis=if s.fields[15]=="Unknown"{""}else{s.fields[15].clone()}
+        }
+        if e.kind=="Run details"{
+            if mode_value!=""{s.group=mode_value.clone();s.c.mode=mode_value.clone()}
+            if data.get("Run name / number").is_some(){s.c.title=original_value(data,"Run name / number")}
+            if data.get("Clinical scope").is_some(){s.c.profile.scope=original_value(data,"Clinical scope")}
+            if data.get("Recorder initials").is_some(){s.c.recorder=original_value(data,"Recorder initials")}
+            let keys=chart.profile_keys()
+            for i in 0..keys.len(){
+                if data.get(keys[i]).is_some(){exam_set(mut s.c.profile.details,i,original_value(data,keys[i]))}
+            }
+        }
+        s.confirmed=false
+        return "Patient"
+    }
+    if e.kind=="Note" && s.fields[2]=="" && s.fields[3]=="" {
+        let body=original_value(data,"Clinical note")
+        if body.is_empty(){return ""}
+        s.fields[1]="Note"
+        s.fields[3]=move body
+        return "Timeline"
+    }
+    if e.kind=="Calculator" && legacy_calculator(mut s,data){return "Calculator"}
+    if load_original_exam(mut s,e.kind,data){return "Workup"}
+    ""
+}
+
+priv fn recover_v59(mut s:Desk,drafts:chart.V59Drafts){
+    recover_assessments(mut s.c)
+    s.fields[15]=drafts.weight_basis.clone()
+    s.vit=drafts.vit.clone()
+    s.handoff=drafts.handoff.clone()
+    s.exam.priors=drafts.priors.clone()
+    if !drafts.narrative.is_empty(){
+        s.care=Care{current:CareEntry{id:3, values:[drafts.narrative.clone(),"",""]}}
+    }
+    // Apply the selected, still-unrecorded medication after restoring any
+    // in-progress worksheet edits. It must never overwrite those edits.
+    for pending in [false,true]{
+        for work in drafts.work{
+            if (work.draft.kind=="Procedure medication")!=pending{continue}
+            let screen=attach_work(mut s,work,false)
+            if screen==""{s.legacy.items.push(work.clone())}
+        }
+    }
+}
+
+priv fn legacy_review(mut p:Page,s:Desk){
+    let entries=s.legacy.items
+    if entries.is_empty(){return}
+    heading(mut p,"Imported drafts  ·  ${entries.len()}")
+    let selected=s.legacy.selected
+    if selected>0 && selected<=entries.len(){
+        let entry=entries[selected-1]
+        let e=entry.draft
+        heading(mut p,e.label)
+        if entry.target>0{paragraph(mut p,"Unrecorded changes to #${entry.target}",true)}
+        paragraph(mut p,if e.detail!=""{e.detail.clone()}else{entry.raw.clone()},false)
+        if e.kind=="Weight change" || e.kind=="Run details"{
+            paragraph(mut p,"Applying this draft replaces the listed case fields. Prior event snapshots are unchanged.",true)
+            pair(mut p,"All drafts","legacy:list","Apply updates","legacy:load")
+        }else{pair(mut p,"All drafts","legacy:list","Resume draft","legacy:load")}
+        if s.legacy.confirm {
+            paragraph(mut p,"This removes the reminder. The original draft stays in the retained v59 file.",true)
+            full(mut p,"Confirm dismissal","legacy:confirm",3)
+        }else{full(mut p,"Dismiss reminder","legacy:dismiss",0)}
+        return
+    }
+    let names:Vec<str>=["Select a draft"]
+    for work in entries{
+        let suffix=if work.target>0{"  ·  #${work.target}"}else{""}
+        names.push("${work.draft.label}$suffix")
+    }
+    field(mut p,"Review separately",names[0],"legacy:open",names)
+}
+
+priv fn legacy_event(mut s:Desk,r:Request,mut f:Frame){
+    if s.screen!="Handoff" || s.care.tab!=1{return}
+    let act=r.act
+    f.reset=true
+    let confirmed=s.legacy.confirm
+    s.legacy.confirm=false
+    if act=="legacy:open" && r.index<=s.legacy.items.len(){s.legacy.selected=r.index;return}
+    if act=="legacy:list"{s.legacy.selected=0;return}
+    if s.legacy.selected==0 || s.legacy.selected>s.legacy.items.len(){return}
+    let i=s.legacy.selected-1
+    if act=="legacy:dismiss"{s.legacy.confirm=true;return}
+    if act=="legacy:load" {
+        let work=s.legacy.items[i].clone()
+        if work.target>0 && sheet_revision(s.c,work.target)!=work.revision{
+            f.notice="The source entry changed. Check the saved text against the timeline."
+            return
+        }
+        let screen=attach_work(mut s,work,true)
+        if screen==""{
+            f.notice="Finish any competing draft first. Unsupported fields remain here and in the source file."
+            return
+        }
+        if screen=="Additional forms"{
+            navigate(mut s,"Handoff",mut f)
+            s.encounter.panel="entry"
+        }else if screen=="Operations" || screen=="Treatment" {
+            sheet_reopen(mut s,work.target,mut f)
+        }else{
+            navigate(mut s,screen,mut f)
+            if screen=="Handoff"{s.care.tab=3}
+            if screen=="Workup"{s.exam.tab=if work.draft.kind=="Primary survey"{1}else{0}}
+        }
+    }else if act!="legacy:confirm" || !confirmed{return}
+    let _=s.legacy.items.try_remove(i)
+    s.legacy.selected=0
+}

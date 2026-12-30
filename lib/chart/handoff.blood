@@ -1,5 +1,11 @@
 namespace chart
 
+pub fn profile_keys()->Vec<str>{
+    ["Estimation method","Pediatric stage","Rescuer configuration","Witnessed","Monitored","Leader initials",
+     "Team roles / initials","Preceding symptoms / suspected precipitant","Relevant history / medications / allergies",
+     "Baseline neurologic / functional status","Treatment limitations and source","Clock source / discrepancy"]
+}
+
 pub fn summary(c: Chart) -> str {
     let parts: Vec<str> = []
     field(mut parts, "", c.title, "")
@@ -28,6 +34,12 @@ pub fn handoff(c: Chart) -> str {
         lines.push("Imported v59 case. Check the retained source for drafts and structured details.")
     }
     if !top.is_empty() { lines.push(move top) }
+    field(mut lines,"Scope · ",c.profile.scope,"")
+    field(mut lines,"Weight basis · ",c.profile.basis,"")
+    let labels=profile_keys()
+    for i in 0..std.num.min(labels.len(),c.profile.details.len()) {
+        field(mut lines,"${labels[i]} · ",c.profile.details[i],"")
+    }
     field(mut lines, "History: ", c.history, "")
     field(mut lines, "Allergies: ", c.allergies, "")
     field(mut lines, "Medications: ", c.medications, "")
@@ -43,6 +55,7 @@ pub fn handoff(c: Chart) -> str {
         let line = "#${e.id}  ${clock_utc(e.t)} UTC  ${e.label}"
         if !e.detail.trim().is_empty() { line.push(" — ${e.detail}") }
         if e.link>0 {line.push(" [linked to #${e.link}]")}
+        if !e.performer.is_empty() && !e.detail.contains("Performed by · ") {line.push(" [Performed by · ${e.performer}]")}
         if !e.author.is_empty() { line.push(" [${e.author}]") }
         if e.pending { line.push(" [incomplete]") }
         lines.push(move line)

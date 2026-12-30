@@ -12,16 +12,21 @@ priv struct ScoreForm {
     prior:str=""
     target:u64=0
     revision:u64=0
+    reasons:Vec<str>=[]
+    links:Vec<u64>=[]
+    extra:Vec<str>=[]
+    context_ok:bool=false
 }
 @derive(std.Json)
 priv struct Assessment {
     current:ScoreForm=ScoreForm{}
     saved:Vec<ScoreForm>=[]
     mse:bool=false
+    step:u64=0
 }
 priv fn assess_index(s:Desk)->u64{if s.assess.mse{6}else{s.tool}}
 priv fn form_valid(d:ScoreForm)->bool{
-    d.schema=="score-v1" && d.tool<=6 && d.values.len()<=21 && d.picks.len()<=256
+    d.schema=="score-v1" && d.tool<=6 && d.values.len()<=21 && d.picks.len()<=256 && d.reasons.len()<=15 && d.extra.len()<=2 && d.links.len()<=10000
 }
 priv fn assessment_valid(a:Assessment)->bool{
     if !form_valid(a.current) || a.saved.len()>7{return false}
@@ -31,21 +36,24 @@ priv fn assessment_valid(a:Assessment)->bool{
 priv fn score_snapshot(s:Desk)->ScoreForm{
     let d=s.assess.current.clone()
     d.tool=assess_index(s)
+    d.context_ok=s.confirmed
+    if d.target==0{d.mode=s.group.clone()}
     d.picks=s.picks.clone()
     d.bnp=s.fields[20].clone()
     d.prior=s.fields[21].clone()
     d
 }
 priv fn used_score(d:ScoreForm)->bool{
-    !d.picks.replace("0","").is_empty() || !d.bnp.is_empty() || !d.prior.is_empty() || d.target>0 || exam_any(d.values)
+    !d.picks.replace("0","").is_empty() || !d.bnp.is_empty() || !d.prior.is_empty() || d.target>0 || exam_any(d.values) || !d.links.is_empty() || exam_any(d.extra) || exam_any(d.reasons)
 }
 priv fn has_assessment(s:Desk)->bool{used_score(score_snapshot(s)) || !s.assess.saved.is_empty()}
 priv fn is_assessment(e:chart.Event)->bool{
-    if e.structured.is_empty() || (e.kind!="Assessment" && e.kind!="Mental status examination"){return false}
+    if e.structured.is_empty(){return false}
     let d=std.json.decode<ScoreForm>(e.structured) ?? return false
     if !form_valid(d) || !e.structured.contains("score-v1"){return false}
-    if d.tool==6 {return e.kind=="Mental status examination" && e.label=="MSE"}
-    e.label==reason.tools()[d.tool] && (!d.picks.is_empty() || !d.bnp.is_empty())
+    if d.tool==6 {return e.kind=="Mental status examination" || e.kind=="MSE assessment"}
+    let name=reason.tools()[d.tool]
+    ((e.kind=="Assessment" && e.label==name) || e.kind=="$name assessment") && (!d.picks.is_empty() || !d.bnp.is_empty())
 }
 priv fn load_score(mut s:Desk,d:ScoreForm){
     s.assess.mse=d.tool==6
@@ -53,7 +61,8 @@ priv fn load_score(mut s:Desk,d:ScoreForm){
     s.picks=d.picks.clone()
     s.fields[20]=d.bnp.clone()
     s.fields[21]=d.prior.clone()
-    s.confirmed=false
+    s.confirmed=d.context_ok && d.target==0 && d.mode==s.group && adult_evidence(s)
+    s.assess.step=0
     s.assess.current=d.clone()
 }
 priv fn choose_score(mut s:Desk,idx:u64){
@@ -78,11 +87,22 @@ priv fn mse_labels()->Vec<str>{
 priv fn context_labels()->Vec<str>{["Assessment time","Time certainty","Assessment context","Limitations / reasons for untestable items"]}
 priv fn assessment_bottom(mut p:Page,s:Desk,complete:bool){
     let labels=context_labels()
+    let add=score_extra(assess_index(s))
+    for i in 0..add.len(){
+        let opts:Vec<str>=if s.tool==3 && i==0{["","No resuscitation","Receiving resuscitation","Unknown"]}else{[]}
+        field(mut p,add[i],exam_field(s.assess.current.extra,i),"assess:extra:$i",opts)
+    }
     for i in 0..labels.len() {
         let opts:Vec<str>=if i==1 {["","Actual","Estimated"]}else{[]}
-        field(mut p,labels[i],exam_field(s.assess.current.values,i+17),"assess:v:${i+17}",opts)
+        field(mut p,if i==0{"Assessment · UTC YYYY-MM-DD HH:MM"}else{labels[i].clone()},exam_field(s.assess.current.values,i+17),"assess:v:${i+17}",opts)
+        if i==0 {
+            p.f.nodes[p.f.nodes.len()-1].input_kind="datetime-local"
+            full(mut p,"Set assessment time to now","assess:now",0)
+        }
     }
+    source_picker(mut p,s,s.assess.current.links,s.assess.current.target,"assess")
     pair(mut p,"Reset inputs","confirm:resetScore",if complete{"Record result"}else{"Save pending"},if complete{"recordScore"}else{"assess:pending"})
+    exam_links(mut p,s)
     if !s.assess.saved.is_empty() {
         heading(mut p,"Other drafts")
         let list=reason.tools()
@@ -105,6 +125,7 @@ priv fn mental_status(mut p:Page,s:Desk){
 }
 
 priv fn assessment_event(mut s:Desk,r:Request,mut f:Frame){
+    if score_assist(mut s,r,mut f){return}
     let a=r.act
     let idx=assess_index(s)
     if a=="tool" || a.starts_with("assess:switch:"){
@@ -159,15 +180,33 @@ priv fn assessment_event(mut s:Desk,r:Request,mut f:Frame){
         name=reason.tools()[idx]
         parts.push(result.label.clone())
         parts.push(result.details.clone())
-        if result.applicable && !result.estimate.is_empty(){parts.push(result.estimate.clone())}
+        let fields=reason.fields(idx)
+        for i in 0..fields.len(){
+            if !reason.active(idx,d.picks,i){continue}
+            if !untestable(exam_field(fields[i].choices,reason.picked(d.picks,i))){continue}
+            let why=exam_field(d.reasons,i)
+            if why.is_empty(){f.notice="Record why ${fields[i].label} was untestable.";return}
+            parts.push("${fields[i].label} · Reason · $why")
+        }
+        let extras=score_extra(idx)
+        for i in 0..extras.len(){
+            let val=exam_field(d.extra,i)
+            if !val.is_empty(){parts.push("${extras[i]} · $val")}
+        }
     }
     let labels=context_labels()
     for i in 0..labels.len(){
         let value=exam_field(d.values,i+17)
         if !value.is_empty(){parts.push("${labels[i]} · $value")}
     }
+    let stamp=exam_field(d.values,17)
+    if !stamp.is_empty() && (sheet_datetime(stamp) ?? 8640000000000001)>r.now{
+        f.notice="Check the UTC assessment time · YYYY-MM-DD HH:MM."
+        return
+    }
+    if !source_lines(s.c,d.links,d.target,mut parts,mut f){return}
     let detail=std.text.join(parts,"\n")
-    d.mode=s.group.clone()
+    if d.target==0 {d.mode=s.group.clone()}
     let data=std.json.encode(d)
     if data.len()>131072 || detail.len()>65536 {f.notice="Shorten the assessment text.";return}
     if d.target>0{
@@ -179,6 +218,7 @@ priv fn assessment_event(mut s:Desk,r:Request,mut f:Frame){
     let last=s.c.events.len()-1
     s.c.events[last].structured=move data
     s.c.events[last].pending=pending
+    s.c.events[last].link=if d.links.is_empty(){0}else{d.links[0]}
     load_score(mut s,ScoreForm{tool:idx})
     f.notice="Assessment recorded"
     f.reset=true

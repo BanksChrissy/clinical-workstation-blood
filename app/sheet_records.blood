@@ -94,7 +94,7 @@ priv fn sheet_save(mut s: Desk, d: SheetDraft, layout: SheetView, r: Request, mu
         f.notice = "Original entry changed. Review this draft before discarding and reopening."
         return false
     }
-    if d.links.len() > 40 { f.notice = "Limit linked records to 40."; return false }
+    if d.links.len() > chart.sheet_link_limit() { f.notice = "Link limit reached."; return false }
     for id in d.links {
         if id == d.target || chart.lookup(s.c, id).is_none() {
             f.notice = "Remove inactive link #$id before saving."
@@ -110,10 +110,13 @@ priv fn sheet_save(mut s: Desk, d: SheetDraft, layout: SheetView, r: Request, mu
     if d.title == "Controlled substance reconciliation" { detail.push("\n${reconciliation(layout, d)}") }
     if !review.is_empty() { detail.push("\nDocumentation follow-up\n$review") }
     let label = "${d.title} · $status"
+    if !d.med_pending.is_empty(){f.notice="Finish or cancel the pending medication first.";return false}
+    let recorded=d.clone()
+    recorded.med_open=false
     let data = std.json.encode(SheetRecord {
-        version: 1, form: s.worksheet, keys: sheet_keys(layout), draft: d.clone(), completed: done
+        version: 1, form: s.worksheet, keys: sheet_keys(layout), draft: move recorded, completed: done
     })
-    if data.len() > 131072 || detail.len() > 65536 { f.notice = "Worksheet too large. Draft retained."; return false }
+    if data.len() > chart.sheet_data_limit() || detail.len() > chart.sheet_detail_limit() { f.notice = "Worksheet too large. Draft retained."; return false }
     if d.target > 0 {
         if !chart.amend(mut s.c, d.target, r.now, label, detail) { f.notice = "Correction failed. Draft retained."; return false }
     } else if chart.record_at(mut s.c, r.now, r.now, "${d.area} worksheet", label, detail, pending) == 0 {
@@ -148,7 +151,14 @@ priv fn sheet_link_controls(mut p: Page, s: Desk, d: SheetDraft) {
     if choices.len() > 1 {
         field(mut p, "Link recent event   /   UTC", choices[0], "sheet:link", choices)
     }
-    for id in d.links { full(mut p, "Unlink #$id", "sheet:unlink:$id", 0) }
+    if rows.len() > 40 {field(mut p,"Link by event number","","sheet:byid",[])}
+    if d.links.len() > 3 {
+        let links:Vec<str>=["Select to unlink"]
+        for id in d.links { links.push("#$id") }
+        field(mut p,"Linked records   /   ${d.links.len()}",links[0],"sheet:removeLink",links)
+    } else {
+        for id in d.links { full(mut p, "Unlink #$id", "sheet:unlink:$id", 0) }
+    }
 }
 
 priv fn sheet_schema_matches(c: chart.Chart, form: FormSpec, id: u64) -> bool {

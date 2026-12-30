@@ -1,18 +1,29 @@
 namespace station
 
+// The original v1 field positions remain stable. Extra fields and source
+// metadata are optional so older workspace exports can still be reopened.
 @derive(std.Json)
 priv struct CareEntry {
-    schema:str = "care-v1"
+    schema:str="care-v1"
     id:u64=0
     values:Vec<str>=[]
+    extra:Vec<str>=[]
+    links:Vec<u64>=[]
+    code:str=""
+    title:str=""
+    nf_excl:bool=false
+    mode:str=""
 }
-
 @derive(std.Json)
 priv struct Care {
     tab:u64=0
     current:CareEntry=CareEntry{}
     event:u64=0
     prior:str=""
+    saved:Vec<CareEntry>=[]
+    expanded:bool=false
+    picking:bool=false
+    revision:u64=0
 }
 
 priv fn care_kinds()->Vec<str>{["Patient history","Reassessment","Diagnostic","Narrative","Disposition","Clinical problem","Management plan"]}
@@ -20,22 +31,106 @@ priv fn care_labels(id:u64)->Vec<str>{
     match id {
         0=>["Onset and events","Provocation or relief","Quality","Region or radiation","Severity","Time course","Associated findings","Last oral intake","Other history"],
         1=>["Change from prior assessment","Current concerns","Interventions since last assessment","Observed response","Remaining concerns","Next review"],
-        2=>["Investigation","Stage","Result and units","Acquisition time","Reviewed by","Follow-up"],
+        2=>["Investigation","Stage","Result","Acquisition time","Reviewed by","Follow-up"],
         3=>["Narrative","Information source","Limitations"],
-        5=>["Problem","Status","Evidence for","Evidence against","Uncertainty or alternatives","Next review"],
+        5=>["Problem / working differential","Status","Evidence for","Evidence against / alternatives","Missing information","Next review"],
         6=>["Plan","Goal","Actions","Contingencies","Responsible team member","Reassessment interval"],
         _=>["Disposition","Destination","Receiving service","Handoff time","Received by","Transfer notes","Follow-up"]
     }
 }
-priv fn valid_care_entry(d:CareEntry)->bool{
-    d.schema=="care-v1" && d.id<7 && d.values.len()==care_labels(d.id).len()
+
+priv fn care_extra(id:u64)->Vec<str>{
+    match id {
+        0=>["Presenting concern","History of present illness","Relevant medical / surgical history","Medications","Allergies / reactions","Events preceding complaint","Baseline function / context","History limitations","Information source"],
+        1=>["Problem / intervention reviewed","Assessment time","Response","Current findings / measurements"],
+        2=>["Units","Requested time","Specimen time","Result time","Reviewed time","Interpretation / action","Reason not obtained / cancelled"],
+        4=>["Airway / access","Active infusions / rates","Unresolved problems / pending results","Decision-maker initials","Clinical rationale / applicable protocol","Communication: relationship, clinician initials, time, summary","Non-identifying attachment / device export references","Leader attestation (initials)","Recorder attestation (initials)"],
+        5=>["Clinician interpretation / rationale","Management or follow-up plan"],
+        6=>["Constraints / contraindications / uncertainty","Escalation / destination plan"],
+        _=>[]
+    }
 }
-priv fn care_valid(c:Care)->bool{c.tab<=3 && ((c.current.values.is_empty() && c.tab!=3) || valid_care_entry(c.current))}
-priv fn has_care(s:Desk)->bool{s.care.event>0 || exam_any(s.care.current.values)}
+
+priv fn valid_care_entry(d:CareEntry)->bool{
+    d.schema=="care-v1" && d.id<7 && d.values.len()==care_labels(d.id).len() && d.extra.len()<=care_extra(d.id).len() && d.links.len()<=10000
+}
+priv fn care_valid(c:Care)->bool{
+    if c.tab>3 || c.saved.len()>20 {return false}
+    for d in c.saved {if !valid_care_entry(d){return false}}
+    (c.current.values.is_empty() && c.tab!=3) || valid_care_entry(c.current)
+}
+priv fn care_active(s:Desk)->bool{
+    let d=s.care.current
+    s.care.event>0 || exam_any(d.values) || exam_any(d.extra) || !d.links.is_empty()
+}
+priv fn has_care(s:Desk)->bool{care_active(s) || !s.care.saved.is_empty()}
 priv fn is_care(e:chart.Event)->bool{
     if e.structured.is_empty(){return false}
     let d=std.json.decode<CareEntry>(e.structured) ?? return false
-    valid_care_entry(d) && care_kinds()[d.id]==e.kind
+    valid_care_entry(d) && (care_kinds()[d.id]==e.kind || (d.id==1 && e.kind=="Clinical reassessment") ||
+        (d.id==2 && e.kind=="Lab / investigation") || (d.id==4 && e.kind=="Handoff / closure"))
+}
+priv fn care_drafts(mut p:Page,s:Desk){
+    for i in 0..s.care.saved.len(){
+        let d=s.care.saved[i]
+        full(mut p,"Resume ${care_kinds()[d.id]}","care:draft:$i",0)
+    }
+}
+
+priv fn problem_record(s:Desk,name:str)->u64{
+    let rows=chart.effective(s.c)
+    let key=std.text.ascii_lower_str(name.trim())
+    for i in 0..rows.len() {
+        let e=rows[rows.len()-1-i]
+        if e.kind!="Clinical problem"{continue}
+        let title=if is_care(e){(std.json.decode<CareEntry>(e.structured) ?? continue).values[0].clone()}else{e.label.clone()}
+        if std.text.ascii_lower_str(title.trim())==key {return e.id}
+    }
+    0
+}
+priv fn open_problem(mut s:Desk,id:u64,mut f:Frame){
+    let e=chart.lookup(s.c,id) ?? return
+    navigate(mut s,"Timeline",mut f)
+    s.edit=id
+    s.fields[4]=e.label.clone()
+    s.fields[5]=e.detail.clone()
+    s.fields[6]=""
+}
+
+priv fn source_picker(mut p:Page,s:Desk,links:Vec<u64>,target:u64,key:str) {
+    let events=chart.effective(s.c)
+    let choices:Vec<str>=["Select source"]
+    for j in 0..events.len(){
+        let e=events[events.len()-1-j]
+        if e.id==target || links.contains(e.id){continue}
+        choices.push("#${e.id}   ${chart.clock_utc(e.t)}   ${e.label}")
+        if choices.len()>60 {break}
+    }
+    if choices.len()>1{field(mut p,"Link recent event · UTC",choices[0],"$key:link",choices)}
+    for id in links {
+        let label=if chart.lookup(s.c,id) is .Some(e){e.label.clone()}else{"Inactive link"}
+        full(mut p,"Unlink #$id · $label","$key:unlink:$id",0)
+    }
+}
+priv fn source_change(mut ids:Vec<u64>,c:chart.Chart,target:u64,r:Request) {
+    if r.act.ends_with(":link"){
+        let parts=r.value.split(" ")
+        if parts.is_empty() || !parts[0].starts_with("#"){return}
+        let id=std.num.parse_u64(parts[0][1..]) ?? return
+        if id!=target && !ids.contains(id) && chart.lookup(c,id).is_some() {ids.push(id)}
+    }else{
+        let parts=r.act.split(":")
+        let id=std.num.parse_u64(parts[parts.len()-1]) ?? return
+        for j in 0..ids.len(){if ids[j]==id {let _=ids.remove(j) ?? return;return}}
+    }
+}
+priv fn source_lines(c:chart.Chart,ids:Vec<u64>,target:u64,mut parts:Vec<str>,mut f:Frame)->bool{
+    for id in ids {
+        let .Some(e)=chart.lookup(c,id) else {f.notice="Remove inactive link #$id first.";return false}
+        if id==target {f.notice="Remove self-link #$id.";return false}
+        parts.push("Source #$id · ${chart.clock_utc(e.t)} UTC · ${e.label}")
+    }
+    true
 }
 priv fn care_page(mut p:Page,s:Desk){
     let d=s.care.current
@@ -43,77 +138,226 @@ priv fn care_page(mut p:Page,s:Desk){
     pair(mut p,"Back","hand:home","Discard draft","confirm:care:clear")
     heading(mut p,care_kinds()[d.id])
     for i in 0..names.len(){
-        let choices:Vec<str> = if d.id==2 && i==1 {["","Requested","Collected","Result available","Reviewed","Canceled"]}
-        else if d.id==5 && i==1 {["","Suspected","Active","Resolved","Ruled out","Uncertain"]}
-        else if d.id==4 && i==0 {["","Transport","Transfer","Refusal","Released","Other"]}else{[]}
+        let choices:Vec<str> = if d.id==2 && i==1 {["","Requested","Collected","Collected / performed","Result available","Reviewed","Not obtained","Canceled","Cancelled"]}
+        else if d.id==5 && i==1 {["","Under evaluation","Suspected","Supported by findings","Confirmed by appropriate assessment / testing","Less likely","Unresolved","Active","Resolved","Ruled out","Uncertain"]}
+        else if d.id==4 && i==0 {["","Transport","Transfer","Refusal","Released","Other","Transferred for further care","Stabilized / transferred","Encounter completed","Other disposition","Ongoing resuscitation","Resuscitation ended","Encounter ongoing"]}else{[]}
         field(mut p,names[i],d.values[i],"care:value:$i",choices)
+        if d.id==3 && i==0 {p.f.nodes[p.f.nodes.len()-1].input_kind="textarea"}
+        if d.id==5 && i==0 {
+            if d.code.is_empty(){full(mut p,"Search ICD-10 · optional","care:code",0)}
+            else{
+                paragraph(mut p,"${d.code} · ${d.title}",false)
+                if d.nf_excl{paragraph(mut p,"NF EXCL · Y",true)}
+                pair(mut p,"Remove code","care:noCode","Change code","care:code")
+            }
+        }
+        if d.id==2 && i==2 {field(mut p,"Units",exam_field(d.extra,0),"care:extra:0",[])}
     }
     if d.id==2 {paragraph(mut p,"Investigations stay pending until reviewed or canceled.",true)}
     if d.id==4 {full(mut p,"Facility directory","dir:open",0)}
+    let extra=care_extra(d.id)
+    if !extra.is_empty(){
+        let count:u64=0
+        for item in d.extra {if !item.is_empty(){count+=1}}
+        full(mut p,if s.care.expanded{"Hide details"}else{"More details · $count entered"},"care:expand",0)
+        if s.care.expanded {
+            for i in 0..extra.len() {
+                if d.id==2 && i==0{continue}
+                let options:Vec<str>=if d.id==1 && i==2 {["","Not assessed","Improved by observed findings","Unchanged by observed findings","Deteriorated by observed findings","Mixed / uncertain"]}
+                    else if d.id==0 && i==8 {["","Unknown","Patient","Collateral history","Existing clinical record","Mixed sources"]}else{[]}
+                field(mut p,extra[i],exam_field(d.extra,i),"care:extra:$i",options)
+                if extra[i].ends_with(" time"){
+                    p.f.nodes[p.f.nodes.len()-1].input_kind="datetime-local"
+                    full(mut p,"Now · UTC","care:now:$i",0)
+                }
+            }
+        }
+    }
+    source_picker(mut p,s,d.links,s.care.event,"care")
+    if s.care.event==0 && care_active(s) && s.care.saved.len()<20 {
+        full(mut p,"Keep draft and return","care:park",0)
+    }
     pair(mut p,"Save pending","care:pending",if s.care.event>0{"Save correction"}else{"Record"},"care:save")
+    if d.id==1 || d.id==2 || d.id==5 {exam_links(mut p,s)}
+    if d.id==1 {full(mut p,"Serial vitals","trend",0)}
+    if d.id==5 {
+        let events=chart.effective(s.c)
+        for i in 0..events.len() {
+            let e=events[events.len()-1-i]
+            if e.kind=="Clinical problem" && e.id!=s.care.event{row(mut p,e.label,e.detail,"open:${e.id}")}
+        }
+    }
+}
+priv fn care_icd(mut s:Desk,act:str,mut f:Frame){
+    if s.screen!="Library" || s.section!="Codes" || !s.care.picking || s.care.current.id!=5 || !valid_care_entry(s.care.current){return}
+    let parts=act[5..].clone().split("\t")
+    if parts.len()<2 || parts[0].is_empty() || parts[1].is_empty(){return}
+    s.care.current.code=parts[0].clone()
+    s.care.current.nf_excl=parts.len()>2 && parts[2]=="Y"
+    s.care.current.title=parts[1].clone()
+    let current=std.text.ascii_upper_str(s.care.current.values[0]).replace(".","")
+    if current.is_empty() || current==parts[0].replace(".",""){s.care.current.values[0]=parts[1].clone()}
+    s.care.picking=false
+    navigate(mut s,"Handoff",mut f)
+    s.care.tab=3
+    f.notice="Code attached to the draft."
+}
+priv fn care_record(mut s:Desk,d:CareEntry,target:u64,now:u64,mark_pending:bool,mut f:Frame)->u64{
+    if !valid_care_entry(d){return 0}
+    if (d.id==0 || d.id==1) && !exam_any(d.values) && !exam_any(d.extra){f.notice="Enter at least one observation.";return 0}
+    if d.id>1 && d.values[0].is_empty(){f.notice="Complete the first field.";return 0}
+    if d.id==2 {
+        let raw=exam_field(d.extra,3)
+        if raw!="" && (sheet_datetime(raw) ?? 8640000000000001)>now{f.notice="Check result time · YYYY-MM-DD HH:MM UTC.";return 0}
+    }
+    let labels=care_labels(d.id)
+    let extra=care_extra(d.id)
+    let parts:Vec<str>=[]
+    for j in 0..labels.len(){if !d.values[j].is_empty(){parts.push("${labels[j]} · ${d.values[j]}")}}
+    for j in 0..d.extra.len(){if !d.extra[j].is_empty(){parts.push("${extra[j]} · ${d.extra[j]}")}}
+    if !d.code.is_empty(){
+        let flag=if d.nf_excl{" · NF EXCL Y"}else{""}
+        parts.push("ICD-10 · ${d.code} · ${d.title} · FY2027 Section 111 list$flag")
+    }
+    if !source_lines(s.c,d.links,target,mut parts,mut f){return 0}
+    let pending=mark_pending || (d.id==2 && d.values[1]!="Reviewed" && d.values[1]!="Canceled" && d.values[1]!="Cancelled" && d.values[1]!="Not obtained")
+    let kind=care_kinds()[d.id]
+    let label=if d.id==2 || d.id==5 || d.id==6 {d.values[0].clone()}else{kind.clone()}
+    let desc=std.text.join(parts,"\n")
+    let data=std.json.encode(d)
+    if desc.len()>65536 || data.len()>131072 {f.notice="Shorten the entry.";return 0}
+    if target>0 {
+        let old=chart.lookup(s.c,target) ?? {f.notice="Original is no longer active.";return 0}
+        if old.structured!=s.care.prior || (s.care.revision>0 && chart.revisions(s.c,target).len()!=s.care.revision) ||
+            !chart.amend(mut s.c,target,now,label,desc){f.notice="Record changed. Draft retained.";return 0}
+    }else if chart.record_at(mut s.c,now,now,kind,label,desc,pending)==0 {f.notice="Entry too long. Draft retained.";return 0}
+    let last=s.c.events.len()-1
+    s.c.events[last].structured=move data
+    s.c.events[last].pending=pending
+    s.c.events[last].link=if d.links.is_empty(){0}else{d.links[0]}
+    f.notice=if pending{"Recorded as pending"}else{"Entry recorded"}
+    if target>0{target}else{last+1}
+}
+
+priv fn care_finish(mut s:Desk) {
+    let saved=s.care.saved.clone()
+    let next=saved.pop() ?? CareEntry{}
+    s.care=Care{current:move next,saved:move saved}
 }
 priv fn care_event(mut s:Desk,r:Request,mut f:Frame){
     let a=r.act
-    if a=="care:destination" && s.section=="Facilities" && r.resource=="Facilities" {
-        let docs=std.json.decode<Vec<Document>>(r.payload) ?? return
-        if s.item==0 || s.item>docs.len(){return}
-        if has_care(s) && (s.care.current.id!=4 || !s.care.current.values[1].is_empty()){
-            f.notice="A draft is already open. Review it in Handoff."
-            return
-        }
-        if !has_care(s) {s.care=Care{current:CareEntry{id:4,values:Vec.filled<str>(care_labels(4).len(),"")}}}
-        s.care.current.values[1]=docs[s.item-1].title.clone()
+    if a=="care:cancelCode" && s.care.picking {
+        s.care.picking=false
         navigate(mut s,"Handoff",mut f)
         s.care.tab=3
         return
     }
-    if a=="confirm:care:clear"{s.care=Care{};f.reset=true;return}
-    if a.starts_with("care:new:") || a=="care:edit" || a=="care:resume" {
-        if has_care(s) && a!="care:resume" {
-            f.notice="Finish or discard the current documentation draft first."
-        }else if a=="care:edit" {
+    if a=="care:destination" && s.section=="Facilities" && r.resource=="Facilities" {
+        let docs=std.json.decode<Vec<Document>>(r.payload) ?? return
+        if s.item==0 || s.item>docs.len(){return}
+        if care_active(s) && (s.care.current.id!=4 || !s.care.current.values[1].is_empty()){
+            f.notice="A draft is already open. Review it in Handoff."
+            return
+        }
+        if !care_active(s) {s.care.current=CareEntry{id:4,values:Vec.filled<str>(care_labels(4).len(),"")}}
+        let d=docs[s.item-1]
+        s.care.current.values[1]=if d.code.is_empty(){d.title.clone()}else{"${d.title} (${d.code})"}
+        navigate(mut s,"Handoff",mut f)
+        s.care.tab=3
+        return
+    }
+    if a=="confirm:care:clear"{care_finish(mut s);f.reset=true;return}
+    if a.starts_with("care:draft:") {
+        let i=std.num.parse_u64(a[11..]) ?? return
+        if i>=s.care.saved.len(){return}
+        if s.care.event!=0 {f.notice="Finish your correction first.";return}
+        let next=s.care.saved.remove(i) ?? return
+        if care_active(s){s.care.saved.push(s.care.current.clone())}
+        s.care.current=move next
+        s.care.tab=3
+        s.care.expanded=exam_any(s.care.current.extra)
+        navigate(mut s,"Handoff",mut f)
+        return
+    }
+    if a.starts_with("care:new:") || a=="care:edit" || a=="care:resume" || a=="care:reassess" {
+        if a=="care:reassess" {
+            let e=chart.lookup(s.c,s.edit) ?? return
+            if care_active(s) && (s.care.current.id!=1 || s.care.event!=0) {f.notice="Finish the current documentation draft first.";return}
+            if !care_active(s) {s.care.current=CareEntry{id:1,values:Vec.filled<str>(care_labels(1).len(),"")}}
+            if !s.care.current.links.contains(e.id) {s.care.current.links.push(e.id)}
+            if exam_field(s.care.current.extra,0).is_empty(){exam_set(mut s.care.current.extra,0,e.label)}
+            s.care.expanded=true
+        }else if care_active(s) && a!="care:resume" {
+            if a=="care:edit" && s.care.event==0 && s.care.saved.len()>=20{f.notice="Finish the current draft before editing.";return}
+            if a=="care:edit" && s.care.event==0 && s.care.saved.len()<20{
+                s.care.saved.push(s.care.current.clone())
+            }else{f.notice="Finish or discard the current documentation draft first."}
+        }
+        if a=="care:edit" && s.care.event==0 {
             let e=chart.lookup(s.c,s.edit) ?? return
             if !is_care(e){return}
             s.care.current=std.json.decode<CareEntry>(e.structured) ?? return
             s.care.event=e.id
             s.care.prior=e.structured.clone()
-        }else if a.starts_with("care:new:") {
+            s.care.revision=chart.revisions(s.c,e.id).len()
+            s.care.expanded=exam_any(s.care.current.extra)
+        }else if a.starts_with("care:new:") && !care_active(s) {
             let i=std.num.parse_u64(a[9..]) ?? return
             if i>=7{return}
-            s.care=Care{current:CareEntry{id:i,values:Vec.filled<str>(care_labels(i).len(),"")}}
-        }
+            s.care.current=CareEntry{id:i,values:Vec.filled<str>(care_labels(i).len(),"")}
+            s.care.expanded=false
+        }else if a=="care:resume" && !care_active(s) && !s.care.saved.is_empty(){care_finish(mut s)}
         if !valid_care_entry(s.care.current){return}
         navigate(mut s,"Handoff",mut f)
         s.care.tab=3
         return
     }
     if s.care.tab!=3 {return}
+    if a=="care:park" && s.care.event==0 && care_active(s) && s.care.saved.len()<20 {
+        let saved=s.care.saved.clone()
+        saved.push(s.care.current.clone())
+        s.care=Care{saved:move saved}
+        f.notice="Draft saved in unfinished work."
+        f.reset=true
+        return
+    }
+    if a=="care:code" && s.care.current.id==5 {
+        s.care.picking=true
+        navigate(mut s,"Library",mut f)
+        s.section="Codes"
+        s.query=s.care.current.values[0].clone()
+        return
+    }
+    if a=="care:noCode"{s.care.current.code="";s.care.current.title="";s.care.current.nf_excl=false;return}
+    if a=="care:expand"{s.care.expanded=!s.care.expanded;return}
+    if a=="care:link" || a.starts_with("care:unlink:"){
+        source_change(mut s.care.current.links,s.c,s.care.event,r)
+        return
+    }
+    if a.starts_with("care:extra:") || a.starts_with("care:now:") {
+        let parts=a.split(":")
+        let i=std.num.parse_u64(parts[2]) ?? return
+        if i<care_extra(s.care.current.id).len(){exam_set(mut s.care.current.extra,i,if a.starts_with("care:now:"){sheet_utc(r.now)}else{r.value.clone()})}
+        return
+    }
     if a.starts_with("care:value:") {
         let i=to_index(a[11..].clone())
-        if i<s.care.current.values.len(){s.care.current.values[i]=r.value.trim()}
+        if i<s.care.current.values.len(){
+            if s.care.current.id==5 && i==0 && s.care.current.values[0]!=r.value.trim() {
+                if !s.care.current.code.is_empty(){f.notice="Wording changed. Code detached."}
+                s.care.current.nf_excl=false
+                s.care.current.code=""
+                s.care.current.title=""
+            }
+            s.care.current.values[i]=r.value.trim()
+        }
         return
     }
     if a!="care:pending" && a!="care:save"{return}
-    let d=s.care.current
-    if d.id==0 && !exam_any(d.values){f.notice="Enter at least one history item.";return}
-    if d.id!=0 && d.values[0].is_empty(){f.notice="Complete the first field.";return}
-    let labels=care_labels(d.id)
-    let parts:Vec<str>=[]
-    for j in 0..labels.len(){if !d.values[j].is_empty(){parts.push("${labels[j]} · ${d.values[j]}")}}
-    let pending=a=="care:pending" || (d.id==2 && d.values[1]!="Reviewed" && d.values[1]!="Canceled")
-    let kind=care_kinds()[d.id]
-    let label=if d.id==2 || d.id==5 || d.id==6 {d.values[0].clone()}else{kind.clone()}
-    let desc=std.text.join(parts,"\n")
-    let data=std.json.encode(d)
-    if desc.len()>65536 || data.len()>131072 {f.notice="Shorten the entry.";return}
-    if s.care.event>0 {
-        let old=chart.lookup(s.c,s.care.event) ?? {f.notice="Original is no longer active.";return}
-        if old.structured!=s.care.prior || !chart.amend(mut s.c,s.care.event,r.now,label,desc){f.notice="Record changed. Draft retained.";return}
-    }else if chart.record_at(mut s.c,r.now,r.now,kind,label,desc,pending)==0 {f.notice="Entry too long. Draft retained.";return}
-    let last=s.c.events.len()-1
-    s.c.events[last].structured=move data
-    s.c.events[last].pending=pending
-    s.care=Care{}
-    f.notice=if pending{"Recorded as pending"}else{"Entry recorded"}
-    f.reset=true
+    if s.care.event==0 {s.care.current.mode=s.group.clone()}
+    let entry=s.care.current.clone()
+    if care_record(mut s,entry,s.care.event,r.now,a=="care:pending",mut f)>0{
+        care_finish(mut s)
+        f.reset=true
+    }
 }

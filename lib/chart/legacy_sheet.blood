@@ -1,5 +1,12 @@
 namespace chart
 
+// The browser and native editor share one storage limit. The quick view
+// renders one row at a time on longer sheets.
+pub fn sheet_row_limit() -> u64 { 1024 }
+pub fn sheet_link_limit() -> u64 { 10000 }
+pub fn sheet_data_limit() -> u64 { 2*1024*1024 }
+pub fn sheet_detail_limit() -> u64 { 1024*1024 }
+
 @derive(std.Json)
 priv struct LegacyRowKeys {
     key: str
@@ -38,7 +45,7 @@ priv fn migrate_form(kind: str, data: std.json.DocNode, links: Vec<u64>) -> str 
     let area = if kind == "Operations worksheet" { "Operations" } else { "Treatment" }
     let title = item(data, "Worksheet")
     let schema = form_keys(area, title) ?? return ""
-    if links.len() > 40 { return "" }
+    if links.len() > sheet_link_limit() { return "" }
     let form = MigratedForm { form: schema.form, completed: item(data, "Worksheet status") == "Completed",
         draft: MigratedSheet { area: move area, title: move title, links: links.clone() } }
     for pair in schema.fields {
@@ -53,7 +60,7 @@ priv fn migrate_form(kind: str, data: std.json.DocNode, links: Vec<u64>) -> str 
         let n: u64 = 0
         while true {
             let .Some(value) = rows.next(values) else { break }
-            if !value.is_object() || form.draft.extra.len() >= 40 { return "" }
+            if !value.is_object() || form.draft.extra.len() >= sheet_row_limit() { return "" }
             n += 1
             form.draft.extra.push(i)
             for label in row.fields {
@@ -63,7 +70,7 @@ priv fn migrate_form(kind: str, data: std.json.DocNode, links: Vec<u64>) -> str 
         }
     }
     let raw = std.json.encode(form)
-    if raw.len() <= 131072 { raw } else { "" }
+    if raw.len() <= sheet_data_limit() { raw } else { "" }
 }
 
 @derive(std.Json)
@@ -71,28 +78,54 @@ priv struct MigratedCare {
     schema: str = "care-v1"
     id: u64
     values: Vec<str>
+    extra: Vec<str> = []
+    links: Vec<u64> = []
+    code: str = ""
+    title: str = ""
 }
 
-priv fn migrate_care(kind: str, data: std.json.DocNode) -> str {
-    if kind == "Narrative" && !item(data,"Narrative").is_empty() {
-        return std.json.encode(MigratedCare { id: 3, values: [
-            item(data, "Narrative"), item(data, "Information source"), item(data, "Limitations")
-        ] })
+priv fn named_values(data:std.json.DocNode,keys:Vec<str>)->Vec<str>{
+    let values:Vec<str>=[]
+    for key in keys {
+        if key.is_empty(){values.push("")}else{values.push(item(data,key))}
     }
-    if kind == "Patient history" {
-        let context: Vec<str> = []
-        for key in ["Presenting concern", "History of present illness", "Relevant medical / surgical history",
-                    "Medications", "Allergies / reactions", "Events preceding complaint", "Baseline function / context",
-                    "History limitations", "Information source"] {
-            let v = item(data,key)
-            if !v.is_empty() { context.push("$key: $v") }
-        }
-        return std.json.encode(MigratedCare { id: 0, values: [
-            item(data, "Onset / progression / provoking or relieving factors"), "",
-            item(data, "Quality / location / radiation / severity"), "", "", "",
-            item(data, "Associated symptoms and pertinent negatives"), item(data, "Last oral intake"),
-            std.text.join(context, "\n")
-        ] })
+    values
+}
+
+// Map fields by label. A composite source observation stays in one field,
+// rather than using punctuation to infer several new ones.
+priv fn migrate_care(kind: str, data: std.json.DocNode, links:Vec<u64>) -> str {
+    let entry = match kind {
+        "Narrative"=>MigratedCare { id: 3, values: named_values(data,["Narrative","Information source","Limitations"]) },
+        "Patient history"=>MigratedCare { id: 0, values: named_values(data,[
+            "Onset / progression / provoking or relieving factors", "",
+            "Quality / location / radiation / severity", "", "", "",
+            "Associated symptoms and pertinent negatives", "Last oral intake", ""
+        ]), extra: named_values(data,["Presenting concern", "History of present illness", "Relevant medical / surgical history",
+            "Medications", "Allergies / reactions", "Events preceding complaint", "Baseline function / context",
+            "History limitations", "Information source"]) },
+        "Clinical reassessment"=>MigratedCare {id:1,values:named_values(data,[
+            "Clinical change since last assessment","","","","Ongoing concerns / next step",""]),
+            extra:named_values(data,["Problem / intervention reviewed","Assessment time","Response","Current findings / measurements"])},
+        "Lab / investigation"=>MigratedCare{id:2,values:named_values(data,[
+            "Test / investigation","Investigation status","Result","","",""]),
+            extra:named_values(data,["Units","Requested time","Specimen time","Result time","Reviewed time",
+                "Interpretation / action","Reason not obtained / cancelled"])},
+        "Handoff / closure"=>MigratedCare{id:4,values:named_values(data,[
+            "Outcome","Destination","","Handoff time","Receiving team / clinician initials","",""]),
+            extra:named_values(data,["Airway / access","Active infusions / rates","Unresolved problems / pending results",
+                "Decision-maker initials","Clinical rationale / applicable protocol","Communication: relationship, clinician initials, time, summary",
+                "Non-identifying attachment / device export references","Leader attestation (initials)","Recorder attestation (initials)"])},
+        "Clinical problem"=>MigratedCare{id:5,values:named_values(data,[
+            "Problem / working differential","Status","Supporting findings","Conflicting findings / alternatives",
+            "Missing information / discriminating assessment",""]),
+            extra:named_values(data,["Clinician interpretation / rationale","Management or follow-up plan"]),
+            code:item(data,"ICD-10-CM code"),title:item(data,"ICD-10-CM description")},
+        "Management plan"=>MigratedCare{id:6,values:named_values(data,[
+            "Planned care / investigations","Clinical goal / problem","","","",""]),
+            extra:named_values(data,["Constraints / contraindications / uncertainty","Escalation / destination plan"])},
+        _=>return ""
     }
-    ""
+    entry.links=links.clone()
+    std.json.encode(entry)
 }

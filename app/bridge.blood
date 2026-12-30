@@ -13,13 +13,14 @@ priv fn dispatch(data:str)->str {
     let r=std.json.decode<Request>(data) ?? return ""
     if r.now>8640000000000000 {return ""}
     let p=Page{width:std.num.clamp(r.width,360,1440)}
-    let s=if r.state.is_empty(){example(r.now)}else{std.json.decode<Desk>(r.state) ?? return ""}
+    let s=if r.state.is_empty(){blank(r.now)}else{std.json.decode<Desk>(r.state) ?? return ""}
     if !safe(s){return ""}
+    if s.upgrade<4 {upgrade_blank(mut s,r.now)}
     if s.c.events.len()>=10000 && !r.act.is_empty() && !r.act.starts_with("go:") &&
         r.act!="switch" && !r.act.starts_with("confirm:drop:") && !r.act.starts_with("confirm:restore:") &&
         r.act!="archive:export" && !r.act.starts_with("hand:") && r.act!="source" && r.act!="confirm:new" && r.act!="backup" && r.act!="pdf" && r.act!="report" {
         p.f.notice="Record limit reached. Export this case."
-    }else{change(mut s,r,mut p.f)}
+    }else{apply_change(mut s,r,mut p.f)}
     if s.screen!="Library" || s.section!="Facilities" {
         s.guide.latitude=""
         s.guide.longitude=""

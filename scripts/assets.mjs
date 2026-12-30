@@ -77,7 +77,7 @@ const sourceList=(m,mode)=>[...new Set(m[mode].flatMap(sourcePages))]
 const cardLink=(i,mode='')=>({label:medicationCatalog[i].name,caption:'Drug card',to:'Drug cards',id:i+1,mode})
 put('Protocols',proto.items.map(x=>{
   const range=x.page===x.end?'p. '+x.page:'pp. '+x.page+'–'+x.end
-  const tags=[x.keywords,...Array.from({length:x.end-x.page+1},(_,i)=>x.page+i)].join(' ')
+  const tags=[x.keywords,x.summary,...Array.from({length:x.end-x.page+1},(_,i)=>x.page+i)].join(' ')
   const body=[x.summary,x.scope?'Scope   /   '+x.scope:'','SNHD · '+proto.edition+' · '+range,'Index summary only. Check the full pathway and current directives.'].filter(Boolean).join('\n\n')
   const links=[ext('SNHD PDF   ·   '+range,x.url)]
   if(x.updateUrl) links.push(ext('MAB update',x.updateUrl))
@@ -89,16 +89,18 @@ put('Protocols',proto.items.map(x=>{
     }
   }
   links.push(...x.related.map(pageLink))
-  return {...doc(x.title,x.category+'   /   '+range,body,tags),category:x.category,page:x.page,links,specialty:specials[x.page]||''}
+  return {...doc(x.title,x.category+'   /   '+range,body,tags),category:x.category,page:x.page,end:x.end,links,specialty:specials[x.page]||''}
 }))
 put('Facilities',fac.facilities.map(f=>{
   const directory=fac.sources[f.type]
   const links=[ext('SNHD directory   ·   '+fac.dates[f.type],directory)]
   if(f.phoneSource!==f.type && fac.sources[f.phoneSource])links.push(ext('Phone source',fac.sources[f.phoneSource]))
   links.push(pageLink(f.type==='alternate'&&!f.tags.includes('Remote ED')?131:134))
-  const body=[f.address,f.phone,f.trauma,f.note,'',fac.notice,'Directory snapshot '+fac.checked,
-    f.coordinateSource?'Approximate coordinates · '+f.coordinateSource:'No map coordinates on file.'].filter(Boolean).join('\n')
-  return {...doc(f.name,[f.code,f.suffix,f.type,...f.tags].filter(Boolean).join('  ·  '),body,[f.aliases,f.address,f.trauma,f.phone].join(' ')),code:f.code,site_id:f.id,lat:f.lat??0,lng:f.lng??0,category:f.type,labels:f.tags,links}
+  for(const [tag,page] of [['Peds',129],['Trauma',135],['Stroke',63]]) if (f.tags.includes(tag)) links.push(pageLink(page))
+  if (f.coordinateSource) links.push(ext('Location source',f.coordinateSource))
+  const body=[f.trauma,f.note,fac.notice,'Directory snapshot '+fac.checked,
+    f.coordinateSource?'Approximate campus location.':'No map coordinates on file.'].filter(Boolean).join('\n')
+  return {...doc(f.name,[f.code,f.suffix,f.type,...f.tags].filter(Boolean).join('  ·  '),body,[f.aliases,f.address,f.trauma,f.phone,f.tags.includes('LVO')?'NIR':''].join(' ')),code:f.code,site_id:f.id,address:f.address,phone:f.phone,lat:f.lat??0,lng:f.lng??0,category:f.type,labels:f.tags,links}
 }))
 put('Agency',agencyTopics.map(t=>{
   const links=[]
@@ -109,18 +111,30 @@ put('Agency',agencyTopics.map(t=>{
       const url=src.url+(page?'#page='+page:'')
       if(!links.some(l=>l.url===url))links.push(ext(src.label+'   ·   '+b.pages,url))
     }
-    return [src.name,src.date,b.pages,...b.lines].join('\n')
+    return [src.name,src.date,b.pages,...(src.review?['Review questions only. Confirm current local policy.']:[]),...b.lines].join('\n')
   }).join('\n\n')
   const labels=clinicalWorksheetTypes.filter(title=>agencyTopicsForWorksheet(title).includes(t.id))
   if(['controlled','waste'].includes(t.id))labels.push(...medicationCatalog.filter(m=>isAgencyMedication({Drug:m.name})).map(m=>m.name))
-  return {...doc(t.title,'AMR / MedicWest   ·   '+[...new Set(t.blocks.map(b=>agencySources[b.source].label))].join(' · '),body,t.tags+' '+labels.join(' ')),code:t.id,labels,links}
+  return {...doc(t.title,'AMR / MedicWest   ·   '+[...new Set(t.blocks.map(b=>agencySources[b.source].label))].join(' · '),body,t.id+' '+t.tags+' '+labels.join(' ')),code:t.id,labels,links}
 }))
 put('Diagnostics',diagnosticPathways.map(({id,title,category,...rest})=>doc(title,category,prose(rest))))
 put('Tools', [...diagnosticTools,...firstPass].map(({id,title,name,tier,...rest})=>doc(title||name,tier||'First pass',prose(rest))))
-put('Chapters',rows('reference-pack','part-').flatMap(x=>x.chapters).map(x=>doc(x.title,x.id+'   /   '+x.category,x.pages.map(p=>p.text).join('\n\n'),x.id)))
+// Preserve the original chapter numbers used by existing bookmarks. Append
+// assessment and supporting pages so all 362 source pages can be read offline.
+const parts=rows('reference-pack','part-')
+const chapters=parts.flatMap(x=>x.chapters).map(x=>doc(x.title,x.id+'   /   '+x.category,
+  x.pages.map(p=>p.text).join('\n\n'),x.id+' '+x.pages.map(p=>'reference page '+p.page).join(' ')))
+for (const [key,category] of [['assessment','Assessment'],['supplements','Supplement']]) {
+  for(const {page,text} of parts.flatMap(p=>p[key]).sort((a,b)=>a.page-b.page)){
+    const lines=text.split('\n').map(x=>x.trim()).filter(x=>x&&!/^\d+$/.test(x))
+    const title=(lines[1]||lines[0]||category).split(/\s{3,}/)[0].trim()
+    chapters.push(doc(title,category+'   /   Reference page '+page,text,category+' '+lines[0]))
+  }
+}
+put('Chapters',chapters)
 put('Drug cards',medicationCatalog.map(m=>{
   const page=countyFormularyPage(m.name)
-  const links=page?[pageLink(page)]:[]
+  const links=page?[pageLink(page), pageLink(180)]:[]
   for(const mode of groups)for(const p of sourceList(m,mode)) {
     if(p>=120 || (mode==='Adult'?p<72:p>=72))links.push({...pageLink(p),mode})
   }
@@ -135,13 +149,19 @@ put('Drug cards',medicationCatalog.map(m=>{
 }))
 const index=[]
 for (const category of ['Protocols','Drug cards','Facilities','Agency','Diagnostics','Tools','Chapters']) {
-  JSON.parse(assets[category]).forEach(({title,sub,tags}, i)=>{
-    index.push({...doc(title,sub,'',tags),category,code:String(i+1)})
+  JSON.parse(assets[category]).forEach(({title,sub,tags,page,end}, i)=>{
+    index.push({...doc(title,sub,'',tags),category,code:String(i+1),page,end})
   })
 }
+index[0].links=[
+  ext('Protocol index',proto.listing),ext('July change list',proto.changes),ext('Medical Advisory Board',proto.mab),
+  ext('Receiving facilities',fac.sources.directory),ext('Hospital directory',fac.sources.hospital),
+  ext('Alternate destinations',fac.sources.alternate),ext('Trauma system',fac.sources.trauma),
+  ext('OpenStreetMap attribution',fac.sources.attribution)
+]
 put('Guide',index)
 const codes=rows('data/icd10','codes-').flat()
-assets.Codes=codes.map(([code,title])=>[code.length>3?code.slice(0,3)+'.'+code.slice(3):code,title].join('\t')).join('\n')
+assets.Codes=codes.map(([code,title,short,flag])=>[code.length>3?code.slice(0,3)+'.'+code.slice(3):code,title,flag,short].join('\t')).join('\n')
 console.log('Codes',codes.length)
 mkdirSync('build',{recursive:true})
 writeFileSync('build/assets.json',JSON.stringify(assets))

@@ -333,12 +333,18 @@ class Desktop(unittest.TestCase):
         window.start()
         window.render("go:Patient")
         window.render("title", "Fictional case Δ")
+        window.render("go:Vitals")
+        window.render("v:0", "86")
+        window.render("saveVitals")
         window.render("go:Handoff")
         for action, suffix in [("report", "txt"), ("pdf", "pdf"), ("backup", "json")]:
             destination = self.directory / ("case." + suffix)
             with patch.object(d.QFileDialog, "getSaveFileName", return_value=(str(destination), "")):
                 window.render(action)
             self.assertGreater(destination.stat().st_size, 100)
+        text = (self.directory / "case.txt").read_text(encoding="utf-8")
+        self.assertIn("Fictional case Δ", text)
+        self.assertIn("86", text)
         self.assertTrue((self.directory / "case.pdf").read_bytes().startswith(b"%PDF-"))
         window.render("confirm:new")
         window.render("go:Cases")

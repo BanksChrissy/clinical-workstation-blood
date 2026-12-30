@@ -45,6 +45,7 @@ priv struct MedRecord {
 
 @derive(std.Json)
 priv struct MedState {
+    reference:u64=0
     pins:Vec<str>=[]
     receipt:u64=0
     edit:u64=0
@@ -71,6 +72,20 @@ priv fn med_record(s:Desk)->MedRecord {
         status:v[36].clone(),context:v[37].clone(),notes:v[38].clone(),order_text:v[40].clone(),
         unit:v[42].clone(),delivery:v[43].clone(),more:m.extra.clone(),
         source:m.source.clone(),evidence:m.evidence.clone(),key:m.key.clone()}
+}
+
+priv fn med_header(mut p: Page,s: Desk) {
+    let id=s.med.edit
+    if s.med.weight.is_empty() {
+        paragraph(mut p,"Correction #$id   /   ${s.med.mode}\nOriginal weight unavailable. This correction cannot change it.",false)
+    } else {
+        paragraph(mut p,"Correction #$id   /   ${s.med.mode} · ${s.med.weight} kg · ${s.med.basis}\nOriginal group and weight retained.",false)
+    }
+}
+
+priv fn med_review(m:MedRecord,editing:bool,log:calc.Log)->calc.Review {
+    if editing && m.weight.is_empty() && m.basis.is_empty() {return calc.review_legacy(log)}
+    calc.review(log)
 }
 
 priv fn med_name(m:MedRecord)->str {
@@ -111,6 +126,9 @@ priv fn has_med_draft(s:Desk)->bool {
 // A reference is attached only while the fields that established it still
 // agree. Actual administration is independent of an order-only calculation.
 priv fn med_evidence_key(m:MedRecord)->str {
+    if m.source=="County" {let county:Vec<str>=[m.mode.clone(),m.weight.clone(),m.basis.clone(),
+        m.drug.clone(),m.custom.clone(),m.context.clone(),m.route.clone()]
+        return std.json.encode(county)}
     let keys:Vec<str>=[m.mode.clone(),m.weight.clone(),m.basis.clone(),m.drug.clone(),m.custom.clone(),
         m.context.clone(),m.delivery.clone(),m.order_text.clone(),m.more.concentration.clone(),m.more.strength.clone()]
     if m.source=="Preset" {
@@ -220,7 +238,8 @@ priv fn med_links(mut p:Page,name:str) {
     }
 }
 
-priv fn med_timeline(mut p:Page,e:chart.Event) {
+priv fn med_timeline(mut p:Page,s:Desk,e:chart.Event) {
+    medication_backlinks(mut p,s,e.id)
     let m=std.json.decode<MedRecord>(e.structured) ?? return
     full(mut p,if e.pending {"Finish medication details"}else{"Edit medication details"},"drug:edit",1)
     med_links(mut p,med_name(m))

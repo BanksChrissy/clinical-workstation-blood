@@ -5,6 +5,9 @@ namespace station
 @derive(std.Json)
 priv struct Desk {
     c: chart.Chart = chart.Chart {}
+    legacy: LegacyWork = LegacyWork {}
+    encounter: Encounter = Encounter {}
+    upgrade: u64 = 0
     dark: bool = false
     ecg: Ecg = Ecg {}
     rapid: Rapid = Rapid {}
@@ -58,7 +61,7 @@ priv struct Request {
 }
 
 priv fn blank(now: u64) -> Desk {
-    let s = Desk { c: chart.fresh(now), fields: Vec.filled<str>(50, ""), marks: Vec.filled<str>(reason.gates().len(), "") }
+    let s = Desk { upgrade:4, c: chart.fresh(now), fields: Vec.filled<str>(50, ""), marks: Vec.filled<str>(reason.gates().len(), "") }
     s.fields[1] = "Note"
     s.fields[10] = "Bolus"
     s.fields[11] = "mg"
@@ -71,40 +74,12 @@ priv fn blank(now: u64) -> Desk {
     s
 }
 
-priv fn example(now: u64) -> Desk {
-    let t = if now > 720000 { now - 720000 } else { now }
-    let s = blank(t)
-    s.c.title = "Training case 01"
-    s.c.age = "54"
-    s.c.sex = "Female"
-    s.group = "Adult"
-    s.c.mode = "Adult"
-    s.c.complaint = "Shortness of breath"
-    s.c.history = "Fictional exercise. Symptoms began while walking, 20 minutes before arrival."
-    s.c.allergies = "Unknown"
-    s.c.weight = "68"
-    s.c.recorder = "Simulation"
-    let _ = chart.record(mut s.c, t, "Assessment", "Initial contact", "Seated upright • speaking in short phrases")
-    let pulse: Vec<str> = ["112","110","106","108","102","98"]
-    let oxygen: Vec<str> = ["92","93","94","94","95","96"]
-    let resp: Vec<str> = ["26","25","24","22","22","20"]
-    let sys: Vec<str> = ["152","148","146","144","142","138"]
-    let dia: Vec<str> = ["86","84","82","82","80","78"]
-    for i in 0..6 {
-        let _ = chart.record_vitals(mut s.c, t + 60000 + 120000 * i,
-            chart.Vitals { hr: pulse[i].clone(), sbp: sys[i].clone(), dbp: dia[i].clone(), rr: resp[i].clone(), spo2: oxygen[i].clone() })
-    }
-    let _ = chart.record(mut s.c, t + 180000, "Procedure", "12-lead ECG", "Acquisition documented • simulation")
-    let _ = chart.record(mut s.c, t + 580000, "Assessment", "Repeat assessment", "Speaking in longer phrases at rest")
-    s
-}
-
 priv fn safe(s: Desk) -> bool {
     s.favorites.len()<=600 && s.fields.len() == 50 && s.marks.len() == reason.gates().len() &&
     s.tool < reason.tools().len() && s.gate < s.marks.len() && s.archives.len() <= 20 &&
     s.offset <= 200000 && s.item <= 200000 && s.worksheet <= 100 &&
     s.archived_forms.len()<=s.archives.len() && assessment_valid(s.assess) &&
-    care_valid(s.care) && exam_valid(s.exam) && chart.valid(s.c)
+    encounter_valid(s.encounter) && care_valid(s.care) && exam_valid(s.exam) && chart.valid(s.c)
 }
 
 priv fn go(mut s: Desk, screen: str) {
@@ -145,7 +120,7 @@ priv fn order(s: Desk) -> calc.Report {
 }
 
 priv fn score(s: Desk) -> reason.Result {
-    reason.evaluate(s.tool, s.picks, s.fields[20], s.fields[21], s.group == "Adult", s.confirmed)
+    reason.evaluate(s.tool, s.picks, s.fields[20], s.fields[21], s.group == "Adult" && s.c.profile.scope!="Neonatal" && s.c.profile.scope!="Obstetric / perinatal", s.confirmed)
 }
 
 priv fn matches(haystack:str,query:str)->bool {

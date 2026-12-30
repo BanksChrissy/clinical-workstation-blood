@@ -2,7 +2,7 @@ namespace chart
 
 /// Read v59's editable backup, never the original browser database. Preserve
 /// the whole input in Chart.source_v59, including draft and UI-only sections.
-priv fn scalar(n: std.json.DocNode) -> str {
+pub fn legacy_scalar(n: std.json.DocNode) -> str {
     if n.is_null() { return "" }
     if n.is_str() { return n.as_str() ?? "" }
     std.text.from_utf8_slice(n.raw_bytes()) ?? ""
@@ -10,7 +10,7 @@ priv fn scalar(n: std.json.DocNode) -> str {
 
 priv fn item(n: std.json.DocNode, key: str) -> str {
     let .Some(value) = n.get(key) else { return "" }
-    scalar(value)
+    legacy_scalar(value)
 }
 
 priv fn legacy_token(n: std.json.DocNode, key: str) -> str {
@@ -70,7 +70,7 @@ priv fn legacy_details(data: std.json.DocNode) -> str {
         let key = pair.key_str()
         if key == "Linked records" || key == "Team color" || key == "Team member ID" || key == "Documenter ID" ||
            key == "Finding-state snapshot" || key == "Recorder initials" || key.starts_with("_") { continue }
-        let text = scalar(pair.value)
+        let text = legacy_scalar(pair.value)
         if !text.is_empty() { lines.push("$key: $text") }
     }
     std.text.join(lines, " · ")
@@ -100,7 +100,7 @@ priv fn needs_review(kind: str, data: std.json.DocNode) -> bool {
     kind == "Medication" || item(data, "Assessment completion") == "In progress"
 }
 
-priv fn legacy_links(data: std.json.DocNode, originals: Map<str, u64>) -> Option<Vec<u64>> {
+pub fn legacy_links(data: std.json.DocNode, originals: Map<str, u64>) -> Option<Vec<u64>> {
     let links: Vec<u64> = []
     let .Some(list) = data.get("Linked records") else { return .Some(move links) }
     if !list.is_array() || list.len() > 10000 { return .None }
@@ -124,20 +124,22 @@ priv fn legacy_row(kind: str, data: std.json.DocNode, links: Vec<u64>, before: u
     }
     let extra = if refs.is_empty() { "" } else { "Linked records: ${std.text.join(refs, ", ")}" }
 
+    let performer=item(data,"Performed by")
+    let color=legacy_color(item(data,"Team color"))
     if kind == "Vitals" {
         let vitals = legacy_vitals(data)
         if links.len()>1 || source==0 && !extra.is_empty() {
             if !vitals.notes.is_empty() { vitals.notes.push(" · ") }
             vitals.notes.push(extra)
         }
-        return Event { link: source, kind: "Vitals", label: "Vital set", detail: vital_summary(vitals), vitals: move vitals }
+        return Event { link: source, performer, color, kind: "Vitals", label: "Vital set", detail: vital_summary(vitals), vitals: move vitals }
     }
     let label = kind.clone()
     if kind == "Medication" && !item(data, "Drug").is_empty() { label.push(" · ${item(data, "Drug")}") }
     if (kind == "Operations worksheet" || kind == "Treatment worksheet") && !item(data, "Worksheet").is_empty() {
         label.push(" · ${item(data, "Worksheet")}")
     }
-    let e = Event { kind: kind.clone(), label: move label, detail: legacy_details(data),
+    let e = Event { kind: kind.clone(), performer, color, label: move label, detail: legacy_details(data),
         pending: needs_review(kind, data), link: source }
     if !extra.is_empty() {
         if !e.detail.is_empty() { e.detail.push("\n") }
@@ -147,9 +149,10 @@ priv fn legacy_row(kind: str, data: std.json.DocNode, links: Vec<u64>, before: u
         migrate_med(mut e, data)
     } else if kind == "Treatment worksheet" || kind == "Operations worksheet" {
         e.structured = migrate_form(kind, data, links)
-    } else if kind == "Narrative" || kind == "Patient history" {
-        e.structured = migrate_care(kind, data)
-    } else if kind == "Lab / investigation" && !item(data, "Test / investigation").is_empty() {
+    } else {
+        e.structured = migrate_care(kind, data, links)
+    }
+    if kind == "Lab / investigation" && !item(data, "Test / investigation").is_empty() {
         e.label = item(data, "Test / investigation")
     }
     e
@@ -159,6 +162,15 @@ priv fn legacy_time(n: std.json.DocNode, key: str, fallback: u64) -> u64 {
     let .Some(t) = n.get(key) else { return fallback }
     if t.is_null() { return fallback }
     t.as_u64() ?? std.u64.MAX
+}
+
+priv fn legacy_color(value:str)->str{
+    if value.len()!=7 || !value.starts_with("#") {return ""}
+    for i in 1..7 {
+        let ch=value.byte(i)
+        if !(ch>=48 && ch<=57 || ch>=65 && ch<=70 || ch>=97 && ch<=102) {return ""}
+    }
+    value.clone()
 }
 
 priv fn legacy_team(mut c: Chart, team: std.json.DocNode) -> bool {
@@ -177,6 +189,7 @@ priv fn legacy_team(mut c: Chart, team: std.json.DocNode) -> bool {
         let member = name.trim()
         if c.crew.len() < 20 && member.len() <= 160 && !c.crew.contains(member) {
             c.crew.push(move member)
+            c.profile.colors.push(legacy_color(item(person,"color")))
         }
     }
     true
@@ -274,6 +287,10 @@ pub fn import_v59(text: str) -> Option<Chart> {
     if !c.mode.is_empty() && c.mode != "Adult" && c.mode != "Pediatric" { return .None }
     c.history = item(run, "Relevant history / medications / allergies")
     c.complaint = item(run, "Preceding symptoms / suspected precipitant")
+    c.profile.scope=item(run,"Clinical scope")
+    let basis=item(run,"Weight basis")
+    if (basis=="Measured" || basis=="Estimated") && !c.weight.is_empty() {c.profile.basis=basis.clone()}
+    c.profile.details=named_values(run,profile_keys())
     c.source_v59 = text.clone()
     if !project_legacy(mut c, events) || backup(c).is_empty() { return .None }
     .Some(move c)

@@ -1,0 +1,172 @@
+namespace station
+
+// v59 procedure-medications.mjs provides shortcuts only. Selection records
+// a pending identity, never a dose, route, status or implied intervention.
+priv fn supports_procedure_drugs(title:str)->bool{
+    let supported:Vec<str>=["Intubation","Supraglottic airway","Defibrillation","Synchronized cardioversion",
+        "Transcutaneous pacing","Needle decompression","Procedure","Oxygen/ventilation","Vascular access",
+        "Hemorrhage control","Splinting / stabilization","Cervical stabilization","First response evaluate / release",
+        "Needle cricothyrotomy","Noninvasive ventilation","Patient restraint","Tracheostomy tube replacement",
+        "Traction splint","Vagal maneuvers"]
+    supported.contains(title)
+}
+
+priv fn procedure_tiles(mut p:Page,label:str,choices:Vec<str>){
+    heading(mut p,label)
+    let names=calc.meds()
+    let x=p.x
+    let w=(p.w-8)/2
+    let n:u64=0
+    for name in choices{
+        if !names.contains(name){continue}
+        let display=name.split(" (")[0].clone()
+        let y=p.y
+        button(mut p,x+(w+8)*(n%2),y,w,display,"sheet:med:add:$name",0)
+        n+=1
+        if n%2==0{p.y+=50}
+    }
+    if n%2==1{p.y+=50}
+}
+
+priv fn procedure_panel(mut p:Page,s:Desk,d:SheetDraft){
+    if d.area!="Treatment" || !supports_procedure_drugs(d.title){return}
+    let linked:Vec<str>=[]
+    let other:Vec<str>=["Choose an event"]
+    let records=chart.effective(s.c)
+    for i in 0..records.len(){
+        let e=records[records.len()-1-i]
+        if e.kind!="Medication"{continue}
+        let label="#${e.id}  ${chart.clock_utc(e.t)}  ${e.label}"
+        if d.links.contains(e.id){linked.push(move label)}else{other.push(move label)}
+    }
+    if !d.med_open {
+        full(mut p,"Procedure meds  ·  ${linked.len()} linked","sheet:med:show",0)
+        return
+    }
+    full(mut p,"Back to procedure","sheet:med:hide",0)
+    if !linked.is_empty(){
+        let labels=linked.clone()
+        labels.insert(0,"Select record") ?? ()
+        field(mut p,"Open medication  ·  ${linked.len()} linked",labels[0],"sheet:med:open",labels)
+        field(mut p,"Remove link",labels[0],"sheet:med:remove",labels)
+    }
+    if other.len()>1{field(mut p,"Link existing medication",other[0],"sheet:med:link",other)}
+    if encounter_closed(s.c){paragraph(mut p,"Reopen the case to add medications.",true);return}
+    if d.med_pending!="" {
+        heading(mut p,d.med_pending)
+        paragraph(mut p,"Enter the case weight and basis, then add the pending event.",true)
+        drug_weight(mut p,s)
+        if med_ready(s){
+            pair(mut p,"Cancel","sheet:med:cancel","Add pending","sheet:med:add:${d.med_pending}")
+        }else{full(mut p,"Cancel","sheet:med:cancel",0)}
+        return
+    }
+    paragraph(mut p,"Tap to add a pending medication. Save the worksheet to keep its links.",true)
+    if med_ready(s){paragraph(mut p,"${s.c.weight} kg · ${s.fields[15]}",false)}
+    if d.title=="Intubation" || d.title=="Supraglottic airway" || d.title=="Synchronized cardioversion" || d.title=="Transcutaneous pacing" {
+        let sedation:Vec<str>=["Etomidate (Amidate)","Ketamine (Ketalar)","Midazolam (Versed)"]
+        if d.title=="Intubation" || d.title=="Supraglottic airway"{sedation.push("Diazepam (Valium)")}
+        procedure_tiles(mut p,"Sedation",sedation)
+        procedure_tiles(mut p,"Analgesia",["Fentanyl"])
+        if d.title=="Intubation"{procedure_tiles(mut p,"Paralysis",["Rocuronium","Succinylcholine","Vecuronium"])}
+    }else if d.title=="Defibrillation"{
+        procedure_tiles(mut p,"Medication records",["Epinephrine 0.1 mg/mL","Amiodarone (Cordarone)","Lidocaine"])
+    }
+    let names=calc.meds()
+    names.insert(0,"Select to add") ?? ()
+    field(mut p,"All medications",names[0],"sheet:med:pick",names)
+    full(mut p,"Other medication / fluid","sheet:med:add:Other",0)
+}
+
+priv fn procedure_action(mut s:Desk,slot:u64,r:Request,mut f:Frame){
+    let d=s.sheets.drafts[slot]
+    let a=r.act
+    if d.area!="Treatment" || !supports_procedure_drugs(d.title){return}
+    if a=="sheet:med:show" || a=="sheet:med:hide"{
+        s.sheets.drafts[slot].med_open=a=="sheet:med:show"
+        return
+    }
+    if !d.med_open{return}
+    if a=="sheet:med:cancel"{s.sheets.drafts[slot].med_pending="";return}
+    if a=="sheet:med:link" || a=="sheet:med:remove" || a=="sheet:med:open"{
+        if !r.value.starts_with("#"){return}
+        let id=to_index(r.value[1..].clone().split(" ")[0].clone())
+        let e=chart.lookup(s.c,id) ?? return
+        if e.kind!="Medication"{return}
+        if a=="sheet:med:link" && !d.links.contains(id) && d.links.len()<chart.sheet_link_limit(){
+            s.sheets.drafts[slot].links.push(id)
+        }else if a=="sheet:med:remove" && d.links.contains(id){
+            let remaining:Vec<u64>=[]
+            for link in d.links{if link!=id{remaining.push(link)}}
+            s.sheets.drafts[slot].links=move remaining
+        }else if a=="sheet:med:open" && d.links.contains(id){
+            let open=r.clone()
+            open.act="open:$id"
+            write_entry(mut s,open,mut f)
+        }
+        return
+    }
+    if !a.starts_with("sheet:med:add:") && a!="sheet:med:pick"{return}
+    if encounter_closed(s.c){f.notice="Reopen the case first.";return}
+    let name=if a=="sheet:med:pick"{r.value.clone()}else{a[14..].clone()}
+    let names=calc.meds()
+    if !names.contains(name) && name!="Other"{return}
+    if !med_ready(s){
+        s.sheets.drafts[slot].med_pending=name.clone()
+        f.notice="Enter weight and basis to continue."
+        return
+    }
+    if d.links.len()>=chart.sheet_link_limit(){f.notice="Link limit reached.";return}
+    // Reuse the complete card-event validation and double-tap guard while
+    // leaving any independent medication draft on the main chart untouched.
+    let temp=blank(s.c.opened)
+    temp.screen="Medication"
+    temp.c=s.c.clone()
+    temp.group=s.group.clone()
+    temp.fields[15]=s.fields[15].clone()
+    let index=if name=="Other"{names.len()}else{original_pick(names,name)}
+    let req=r.clone()
+    req.act=card_event_key(temp,index)
+    card_event(mut temp,req,mut f)
+    let id=temp.med.receipt
+    if id==0 || id!=s.c.events.len()+1{return}
+    let quick=s.sheets.quick
+    s.c=move temp.c
+    s.med.receipt=id
+    s.sheets.drafts[slot].links.push(id)
+    s.sheets.drafts[slot].med_pending=""
+    f.notice="Pending #$id · save worksheet to keep link"
+    if !quick{
+        let open=r.clone()
+        open.act="open:$id"
+        write_entry(mut s,open,mut f)
+    }
+}
+
+// The worksheet owns the link, so undoing a link edit or voiding a form
+// cannot leave a stale reciprocal link in the medication audit trail.
+priv fn medication_backlinks(mut p:Page,s:Desk,id:u64){
+    for i in 0..s.sheets.drafts.len(){
+        let d=s.sheets.drafts[i]
+        if d.area=="Treatment" && d.links.contains(id){
+            full(mut p,"Return to ${d.title} draft","sheet:medreturn:$i",0)
+        }
+    }
+    for event in chart.effective(s.c){
+        if !sheet_record(event){continue}
+        let sheet=std.json.decode<SheetRecord>(event.structured) ?? continue
+        if sheet.draft.links.contains(id){full(mut p,"#${event.id}  ·  ${sheet.draft.title}","open:${event.id}",0)}
+    }
+}
+
+priv fn return_procedure(mut s:Desk,r:Request,mut f:Frame){
+    let index=std.num.parse_u64(r.act[16..]) ?? return
+    if index>=s.sheets.drafts.len(){return}
+    let d=s.sheets.drafts[index].clone()
+    if d.area!="Treatment" || !d.links.contains(s.edit){return}
+    if d.target!=0{sheet_reopen(mut s,d.target,mut f);return}
+    navigate(mut s,"Treatment",mut f)
+    s.sheets.jump=d.title.clone()
+    s.sheets.source=0
+    s.sheets.seed=""
+}

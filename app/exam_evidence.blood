@@ -1,0 +1,255 @@
+namespace station
+
+// Mirrors the qualitative source rules in v59/differential-engine.mjs.
+// Source labels refer to corrected observations and never mutate a draft.
+priv struct ExamSource {
+    id:u64=0
+    title:str=""
+    name:str=""
+    chapter:str=""
+    gate:u64=99
+}
+priv struct Evidence {
+    snapshot:u64=0
+    direct:str=""
+    stale:bool=false
+    sources:Vec<ExamSource>=[]
+    candidates:Vec<reason.Candidate>=[]
+}
+
+priv fn observed(mut a:Evidence,e:chart.Event,finding:str,detail:str){
+    a.sources.push(ExamSource{id:e.id,name:finding.clone(),title:"$detail · #${e.id} · ${chart.clock_utc(e.t)} UTC"})
+}
+
+priv fn vital_evidence(mut a:Evidence,events:Vec<chart.Event>) {
+    // Use only the most recent populated reading of each variable, even if
+    // an older one would qualify. A later nonnumeric reading blocks fallback.
+    let seen=Vec.filled<bool>(4,false)
+    for n in 0..events.len(){
+        let e=events[events.len()-1-n]
+        let v=e.vitals.clone()
+        let qualifier:str=""
+        if e.kind!="Vitals" {
+            if !is_detail(e){continue}
+            let d=std.json.decode<DetailDraft>(e.structured) ?? continue
+            if d.form!=0 && d.form!=1 && d.form!=5 && d.form!=7{continue}
+            let fields=form_fields(d.form)
+            v.mode=d.mode.clone()
+            for j in 0..fields.len(){
+                let label=fields[j].label
+                let val=exam_field(d.values,j)
+                if label=="Heart rate (beats/min)" {v.hr=val.clone()}
+                if label=="Temperature (°C)" {v.temp=val.clone()}
+                if label=="Measurement source" && !val.is_empty(){qualifier=" · $val"}
+            }
+        }
+        let values:Vec<str>=[v.hr.clone(),v.sbp.clone(),v.temp.clone(),v.glucose.clone()]
+        for i in 0..4 {
+            let raw=values[i]
+            if seen[i] || raw.is_empty() {continue}
+            seen[i]=true
+            if v.mode!="Adult" {continue}
+            let x=std.num.parse_f64(raw.trim()) ?? continue
+            if !std.f64.is_finite(x){continue}
+            if i==0 && x>0.0 && x<60.0 {observed(mut a,e,"Slow measured heart rate","HR $raw bpm$qualifier")}
+            if i==0 && x>100.0 {observed(mut a,e,"Fast measured heart rate","HR $raw bpm$qualifier")}
+            if i==1 && x>0.0 && x<90.0 {observed(mut a,e,"Measured hypotension","SBP $raw mmHg")}
+            if i==2 && x>=38.0 {observed(mut a,e,"Fever","Temperature $raw °C$qualifier")}
+            if i==2 && x<35.0 {observed(mut a,e,"Low measured temperature","Temperature $raw °C$qualifier")}
+            if i==3 && x>=0.0 && ((v.glucose_unit=="mg/dL" && x<70.0) || (v.glucose_unit=="mmol/L" && x<3.9)) {
+                observed(mut a,e,"Measured low glucose","Glucose $raw ${v.glucose_unit}")
+            }
+        }
+    }
+}
+
+priv fn survey_context(mut a:Evidence,e:chart.Event,id:u64,value:str) {
+    a.sources.push(ExamSource{id:e.id,gate:id,title:"$value · #${e.id} · ${chart.clock_utc(e.t)} UTC"})
+}
+
+priv fn survey_evidence(mut a:Evidence,events:Vec<chart.Event>){
+    let pulse:u64=0
+    let absent=false
+    for i in 0..events.len(){
+        let e=events[events.len()-1-i]
+        if pulse==0 {
+            let kind=resus_kind(e)
+            if kind=="ROSC" || kind=="Rearrest" {pulse=e.id}
+            if is_detail(e) {
+                let d=std.json.decode<DetailDraft>(e.structured) ?? continue
+                if d.form==0 || d.form==1 || d.form==6 || d.form==7 {
+                    let value=exam_field(d.values,if d.form==0{3}else{1})
+                    if !value.is_empty() {pulse=e.id;absent=value=="Absent"}
+                }
+            }else if kind=="Rhythm & pulse" {
+                if is_rapid(e) {
+                    let r=std.json.decode<RapidEntry>(e.structured) ?? continue
+                    if !r.pulse.is_empty(){pulse=e.id;absent=r.pulse=="Absent"}
+                }else{pulse=e.id}
+            }
+        }
+        if e.kind!="Primary survey"{continue}
+        let d=std.json.decode<SurveyRecord>(e.structured) ?? return
+        if d.airway=="Threatened / compromised" || d.airway=="Obstructed" {survey_context(mut a,e,0,d.airway)}
+        if d.breathing=="Inadequate ventilation" {observed(mut a,e,"Hypoventilation",d.breathing)}
+        if d.breathing=="Increased effort" || d.breathing=="Apnea / gasping" {survey_context(mut a,e,1,d.breathing)}
+        if d.circulation=="Poor perfusion / suspected shock" {observed(mut a,e,"Weak pulses / poor perfusion",d.circulation)}
+        if d.circulation=="Major bleeding" {observed(mut a,e,"Known or suspected bleeding",d.circulation)}
+        if d.circulation=="Pulseless" {
+            if pulse==0 {observed(mut a,e,"Pulseless on arrest assessment",d.circulation)}
+            else if absent {for source in events {if source.id==pulse {observed(mut a,source,"Pulseless on arrest assessment","Pulse absent");break}}}
+        }
+        if d.disability=="Focal deficit" {survey_context(mut a,e,6,d.disability)}
+        if d.disability=="Unresponsive" || d.disability=="Altered mental status" {survey_context(mut a,e,7,d.disability)}
+        if d.exposure=="Injury or exposure identified" {survey_context(mut a,e,15,d.exposure)}
+        return
+    }
+}
+
+priv fn exam_evidence(s:Desk)->Evidence{
+    let a=Evidence{}
+    let events=chart.effective(s.c)
+    if adult_evidence(s){vital_evidence(mut a,events)}
+    survey_evidence(mut a,events)
+    let scope:u64=match s.c.profile.scope {
+        "Trauma"=>15,"Obstetric / perinatal"=>11,"Neonatal"=>17,"Respiratory failure"=>1,
+        "Shock"=>3,"Unstable arrhythmia"|"Cardiac arrest"=>5,_=>99
+    }
+    if scope!=99 {a.sources.push(ExamSource{gate:scope,title:"Case scope · ${s.c.profile.scope}"})}
+    let chapter_ids:Vec<str>=[]
+    for i in 0..2 {
+        let prior=exam_field(s.exam.priors,i)
+        if prior.is_empty() {continue}
+        let m=model_input(s,i)
+        if m.key.is_empty() || m.key!=exam_field(s.exam.agreements,i){continue}
+        let result=reason.evaluate(i,m.picks,m.raw,prior,true,true)
+        if result.applicable {
+            let chapter=if i==0{"078"}else{"003"}
+            a.sources.push(ExamSource{id:m.id,chapter:chapter.clone(),title:"${result.label} · ${result.estimate} · #${m.id} · ${chart.clock_utc(m.stamp)} UTC"})
+            chapter_ids.push(move chapter)
+        }
+    }
+    let gates=reason.gates()
+    let global=s.exam.global.clone()
+    let marks=s.marks.clone()
+    let selected=exam_snapshot(s)
+    // After a correction, a former selection is neither an active observation
+    // nor an automatic new draft. Explicit user changes remain editable.
+    let draft=s.exam.touched || (s.exam.saved==0 && (!selected.observations.is_empty() || !selected.note.is_empty()))
+    for i in 0..events.len() {
+        let e=events[events.len()-1-i]
+        if e.kind!="Diagnostic assessment"{continue}
+        a.snapshot=e.id
+        if draft {break}
+        marks=Vec.filled<str>(gates.len(),"")
+        if !e.structured.is_empty() {
+            let data=std.json.decode<ExamRecord>(e.structured) ?? {a.stale=true;break}
+            if data.snapshot.schema=="workstation.findings.v1" && data.snapshot.marks.len()==gates.len(){
+                marks=data.snapshot.marks.clone()
+                global=data.snapshot.global.clone()
+                a.direct="Recorded findings · #${e.id} · ${chart.clock_utc(e.t)} UTC"
+            }else{a.stale=true}
+        }else{a.stale=true}
+        break
+    }
+    if !draft && a.snapshot==0 && s.exam.saved>0 {a.stale=true;marks=Vec.filled<str>(gates.len(),"")}
+    if draft {a.direct="Draft findings · unrecorded"}
+    if !draft && a.snapshot!=s.exam.saved && s.exam.saved>0 {a.stale=true}
+    let all:Vec<reason.Snapshot>=[]
+    let observed_names:Vec<str>=[]
+    for source in a.sources {
+        if source.gate<gates.len(){all.push(reason.Snapshot{gate:source.gate,states:""})}
+        if !source.name.is_empty(){observed_names.push(source.name.clone())}
+    }
+    for i in 0..gates.len() {
+        let chosen=!marks[i].replace("0","").is_empty()
+        if chosen || (!a.stale && s.exam.focus && i==s.gate) {
+            all.push(reason.Snapshot{gate:i,states:reason.current(marks,i),findings_only:global.contains(i) && !(s.exam.focus && s.gate==i)})
+        }
+    }
+    a.candidates=reason.review_with_evidence(all,s.group=="Adult",observed_names,chapter_ids)
+    a
+}
+
+priv fn candidate_source(c:reason.Candidate,x:ExamSource)->bool {
+    x.chapter==c.id || (!x.name.is_empty() && c.supporting.contains(x.name)) || (x.gate<21 && reason.mentions(x.gate,c.id))
+}
+
+priv fn exam_links(mut p:Page,s:Desk){
+    let a=exam_evidence(s)
+    full(mut p,"Findings & differential · ${a.candidates.len()}","exam:review",0)
+}
+
+priv fn exam_problem(mut s:Desk,id:str,now:u64,mut f:Frame){
+    let a=exam_evidence(s)
+    for c in a.candidates {
+        if c.id!=id {continue}
+        let existing=problem_record(s,c.title)
+        if existing>0 {open_problem(mut s,existing,mut f);return}
+        let lines:Vec<str>=["Reference chapter $id · association review only. No diagnosis or exclusion assigned."]
+        let links:Vec<u64>=[]
+        if !a.direct.is_empty(){
+            lines.push(a.direct.clone())
+            if a.direct.starts_with("Recorded") {links.push(a.snapshot)}
+        }
+        for source in a.sources {
+            if !candidate_source(c,source) {continue}
+            lines.push(source.title.clone())
+            if source.chapter=="003" {lines.push(reason.source(1))}
+            if source.chapter=="078" {lines.push(reason.source(0))}
+            if source.id>0 && !links.contains(source.id) {links.push(source.id)}
+        }
+        let conflicts:Vec<str>=[]
+        if !c.opposing.is_empty(){conflicts.push("Observed absent · ${std.text.join(c.opposing,", ")}")}
+        if !c.uncertain.is_empty(){conflicts.push("Uncertain · ${std.text.join(c.uncertain,", ")}")}
+        let values:Vec<str>=[c.title.clone(),"Under evaluation",std.text.join(c.supporting,", "),std.text.join(conflicts,"\n"),std.text.join(c.missing,", "),""]
+        let entry=CareEntry{id:5,values:move values,links:move links,extra:[std.text.join(lines,"\n")]}
+        let saved=care_record(mut s,entry,0,now,false,mut f)
+        if saved>0 {open_problem(mut s,saved,mut f);f.notice="Added under evaluation · review the evidence."}
+        return
+    }
+    f.notice="The evidence changed. Review current findings."
+}
+
+priv fn exam_review(mut p:Page,s:Desk) {
+    let a=exam_evidence(s)
+    heading(mut p,"Differential · ${a.candidates.len()}")
+    paragraph(mut p,"Ordered by distinct associations. No probability, diagnosis or exclusion is implied.",true)
+    pair(mut p,if s.exam.sources{"Hide sources"}else{"Sources · ${a.sources.len()}"},"exam:sources",if s.exam.models{"Hide models"}else{"RACE / BNP"},"exam:models")
+    if s.exam.models {exam_models(mut p,s)}
+    if a.stale {paragraph(mut p,"Revised or unavailable observations withheld. Check and record a fresh selection.",false)}
+    if s.exam.sources {
+        if !a.direct.is_empty(){
+            if a.direct.starts_with("Recorded"){full(mut p,a.direct,"open:${a.snapshot}",0)}else{paragraph(mut p,a.direct,true)}
+        }
+        for x in a.sources {
+            if x.id>0 {row(mut p,if x.name.is_empty(){x.title.clone()}else{x.name.clone()},x.title,"open:${x.id}")}
+            else{paragraph(mut p,x.title,false)}
+        }
+        paragraph(mut p,"Latest readings can come from different times. Automatic vital associations use limited adult thresholds. Text is context only.",true)
+        for t in [s.c.history.clone(),s.c.complaint.clone(),s.exam.note.clone()]{paragraph(mut p,t,true)}
+        for e in chart.effective(s.c){
+            if is_care(e) {row(mut p,e.label,e.detail,"open:${e.id}")}
+        }
+    }
+    field(mut p,"Find a chapter or observation",s.exam.filter,"exam:filter",[])
+    let count:u64=0
+    for c in a.candidates {
+        if !matches("${c.id} ${c.title} ${c.details}",s.exam.filter) {continue}
+        count+=1
+        if count<=s.exam.page || count>s.exam.page+8 {continue}
+        row(mut p,c.title,"Chapter ${c.id}   /   ${c.count} supporting   /   Open reader","chapter:${c.id}")
+        paragraph(mut p,c.details,true)
+        let labels:Vec<str>=[]
+        if !a.direct.is_empty() && !a.stale {labels.push(a.direct.clone())}
+        for x in a.sources {if candidate_source(c,x){labels.push(x.title.clone())}}
+        paragraph(mut p,std.text.join(labels,"\n"),true)
+        let existing=problem_record(s,c.title)
+        full(mut p,if existing==0{"Add to differential"}else{"Open problem #$existing"},"exam:problem:${c.id}",if existing==0{0}else{1})
+    }
+    if count==0 {paragraph(mut p,"No matching chapters.",true)}
+    else {paragraph(mut p,"$count matching chapters",true)}
+    if s.exam.page>0 {full(mut p,"Previous chapters","exam:less",0)}
+    if s.exam.page+8<count {full(mut p,"More chapters","exam:more",1)}
+    pair(mut p,"Assessment","exam:tab:4","Scores","go:Scores")
+}

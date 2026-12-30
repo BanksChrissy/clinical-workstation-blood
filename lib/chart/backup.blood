@@ -10,7 +10,10 @@ priv struct Envelope {
 }
 
 priv fn valid_headers(c: Chart) -> bool {
-    if c.crew.len()>20 {return false}
+    if c.crew.len()>20 || c.profile.details.len()>12 || c.profile.colors.len()>20 ||
+        c.profile.scope.len()>100 || c.profile.basis.len()>80 {return false}
+    for value in c.profile.details {if value.len()>32768{return false}}
+    for color in c.profile.colors {if color.len()>32{return false}}
     for name in c.crew {if name.len()>160 || name.trim().is_empty(){return false}}
     valid_time(c.opened) && c.title.len() <= 4096 && c.age.len() <= 80 &&
     c.sex.len() <= 80 && c.weight.len() <= 80 && c.complaint.len() <= 65536 &&
@@ -20,7 +23,7 @@ priv fn valid_headers(c: Chart) -> bool {
 }
 
 priv fn snapshot_equal(a: Event, b: Event) -> bool {
-    a.kind == b.kind && a.label == b.label && a.t == b.t &&
+    a.performer==b.performer && a.color==b.color && a.kind == b.kind && a.label == b.label && a.t == b.t &&
     a.link == b.link && a.structured == b.structured && a.detail == b.detail && a.pending == b.pending && a.vitals == b.vitals
 }
 

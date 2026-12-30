@@ -98,6 +98,7 @@ priv fn rapid_timers(mut p:Page,rows:Vec<chart.Event>,c:CprClock,now:u64){
     for e in rows {
         if e.t>now{continue}
         let k=resus_kind(e)
+        if k=="Run closed"{epi=0;returned=true}
         if k=="ROSC" || k=="Rearrest" {
             returned=k=="ROSC"
             epi=0

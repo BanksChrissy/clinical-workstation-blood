@@ -129,7 +129,7 @@ priv fn body_page(mut p: Page, s: Desk) {
         paragraph(mut p, "Tap one finding to record it immediately for this region and side only.", false)
         field(mut p, "Optional location or detail", s.exam.detail, "exam:detail", [])
         let choices = body_findings()
-        let cols: u64 = if p.w >= 770 {3}else if p.w >= 420 {2}else{1}
+        let cols: u64 = if p.w >= 770 {3}else if p.w >= 325 {2}else{1}
         exam_grid(mut p, choices, cols, "exam:body:", 99)
         if s.exam.detail.is_empty() {
             full(mut p, "Back to map", "exam:region:13", 0)

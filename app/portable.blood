@@ -29,7 +29,7 @@ priv fn restore_all(raw:str,current:Desk,mut f:Frame)->Option<Desk>{
         let draft=std.json.decode<Desk>(entry) ?? return .None
         if !draft.archives.is_empty() || !draft.archived_forms.is_empty() || !safe(draft){return .None}
     }
-    let keep=chart.has_content(current.c) || !draft_names(current).is_empty()
+    let keep=keep_case(current)
     let extra:u64=if keep{1}else{0}
     if current.archives.len()+next.archives.len()+extra>20 {
         f.notice="Not enough archive space. All current cases retained."

@@ -133,6 +133,9 @@ priv fn rapid_amend(mut s:Desk,now:u64,pending:bool,mut f:Frame){
     if raw.len()>131072 || !chart.amend(mut s.c,id,now,e.label,detail) {f.notice="Check entry length.";return}
     let i=s.c.events.len()-1
     s.c.events[i].structured=move raw
+    let color=member_color(s.c,d.actor)
+    s.c.events[i].performer=d.actor.clone()
+    s.c.events[i].color=move color
     s.c.events[i].pending=pending
     s.rapid.target=0
     s.rapid.entry=RapidEntry{}

@@ -1,5 +1,5 @@
 BLOOD
-Linux desktop · Fictional training cases only
+Linux desktop · Fictional data only
 
 Use invented cases. Local saves and exports are unencrypted. Keep patient
 and employer information out of this application.
@@ -12,7 +12,7 @@ in the folder containing launch.sh and run
 
     sh launch.sh
 
-This opens a temporary training case. The package includes the Blood
+This opens a blank temporary workspace. The package includes the Blood
 library and offline collections. It needs a graphical desktop and Python
 with Qt. To install Qt once using Python 3.10–3.13 with venv and pip, run
 

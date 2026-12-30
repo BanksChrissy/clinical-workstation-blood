@@ -6,9 +6,12 @@ priv fn room(c: Chart) -> bool { c.events.len() < 10000 }
 priv fn original(e: Event) -> u64 { if e.target == 0 { e.id } else { e.target } }
 
 priv fn valid_row(e: Event) -> bool {
+    let sheet = e.kind == "Treatment worksheet" || e.kind == "Operations worksheet"
+    let data_max = if sheet { sheet_data_limit() } else { 131072u64 }
+    let detail_max = if sheet { sheet_detail_limit() } else { 65536u64 }
     valid_time(e.t) && valid_time(e.entered) && !e.kind.trim().is_empty() &&
     e.kind.len() <= 200 && !e.label.trim().is_empty() && e.label.len() <= 4096 &&
-    e.structured.len() <= 131072 && e.detail.len() <= 65536 && e.author.len() <= 1000 && e.reason.len() <= 4096
+    e.structured.len() <= data_max && e.detail.len() <= detail_max && e.author.len() <= 1000 && e.performer.len()<=160 && e.color.len()<=32 && e.reason.len() <= 4096
 }
 
 /// Collapses corrections in entry order and sorts by observation time. The

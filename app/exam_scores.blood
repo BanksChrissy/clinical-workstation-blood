@@ -1,0 +1,143 @@
+namespace station
+
+priv struct TimedScore {
+    stamp:u64
+    value:i64
+}
+
+priv fn timed_score(e:chart.Event,tool:u64)->Option<TimedScore>{
+    if tool==1 || tool>=6 || e.pending || !is_assessment(e){return .None}
+    let d=std.json.decode<ScoreForm>(e.structured) ?? return .None
+    if d.tool!=tool{return .None}
+    let stamp=sheet_datetime(exam_field(d.values,17)) ?? return .None
+    let value=reason.evaluate(tool,d.picks,"","",false,false).score ?? return .None
+    .Some(TimedScore{stamp,value})
+}
+
+priv fn assessment_caption(e:chart.Event)->str{
+    if !is_assessment(e){return e.label.clone()}
+    let d=std.json.decode<ScoreForm>(e.structured) ?? return e.label.clone()
+    if d.tool==6{return e.label.clone()}
+    let result=reason.evaluate(d.tool,d.picks,d.bnp,"",false,false)
+    if d.tool!=3{return result.label.clone()}
+    let time=exam_field(reason.fields(3)[0].choices,reason.picked(d.picks,0))
+    if time.is_empty(){result.label.clone()}else{"${result.label} · $time"}
+}
+
+priv fn untestable(value:str)->bool {
+    value.starts_with("UN ·") || value.starts_with("NT ·") || value=="Unable to assess"
+}
+
+priv fn score_pick(mut s:Desk,i:u64,k:u64) {
+    if s.assess.mse{return}
+    let fields=reason.fields(s.tool)
+    if i>=fields.len() || k>=fields[i].choices.len() || !reason.active(s.tool,s.picks,i){return}
+    if reason.picked(s.picks,i)!=k {
+        if i<s.assess.current.reasons.len(){s.assess.current.reasons[i]=""}
+        if i==0 && s.tool==0 {
+            for n in 5..7 {
+                s.picks=reason.choose(s.picks,n,0)
+                if n<s.assess.current.reasons.len(){s.assess.current.reasons[n]=""}
+            }
+        }
+    }
+    s.picks=reason.choose(s.picks,i,k)
+}
+
+priv fn next_score(s:Desk,after:u64)->u64{
+    let fields=reason.fields(s.tool)
+    for j in 0..fields.len(){
+        let i=(j+after)%fields.len()
+        if !reason.active(s.tool,s.picks,i){continue}
+        let value=exam_field(fields[i].choices,reason.picked(s.picks,i))
+        if value.is_empty() || (untestable(value) && exam_field(s.assess.current.reasons,i).is_empty()){return i}
+    }
+    fields.len()
+}
+
+priv fn score_tiles(mut p:Page,s:Desk){
+    let fields=reason.fields(s.tool)
+    let i=s.assess.step-1
+    if i>=fields.len(){return}
+    let field_data=fields[i]
+    let picked=reason.picked(s.picks,i)
+    let current=exam_field(field_data.choices,picked)
+    paragraph(mut p,field_data.label,false)
+    for j in 1..field_data.choices.len() {
+        let option=field_data.choices[j]
+        let top=p.y
+        let x=p.x
+        let w=p.w
+        let style:u64=if j==picked{1}else{0}
+        if option.len()*8<w-25 {full(mut p,option,"assess:tap:$i:$j",style)}
+        else {
+            let pos=p.f.nodes.len()
+            box(mut p,x,top,w,44,if j==picked{"#B9F2DD"}else{"#DFE9ED"},10)
+            p.x+=12
+            p.y+=8
+            p.w-=24
+            paragraph(mut p,option,false)
+            p.w=w
+            p.x=x
+            p.f.nodes[pos].h=std.num.max(p.y+4-top,44)
+            p.f.nodes[pos].act="assess:tap:$i:$j"
+            p.f.nodes[pos].text=option.clone()
+            p.y=top+p.f.nodes[pos].h+8
+        }
+    }
+    if untestable(current){field(mut p,"Why untestable?",exam_field(s.assess.current.reasons,i),"assess:why:$i",[])}
+    pair(mut p,"Clear item","assess:tap:$i:0","Next unscored","assess:next")
+    pair(mut p,"Previous","assess:prev","Review all","assess:all")
+    paragraph(mut p,field_data.hint,true)
+}
+
+priv fn score_assist(mut s:Desk,r:Request,mut f:Frame)->bool {
+    let a=r.act
+    let bits=a.split(":")
+    let i=std.num.parse_u64(bits[bits.len()-1]) ?? 999
+    if a.starts_with("assess:open:") && i<6 {
+        choose_score(mut s,i)
+        navigate(mut s,"Scores",mut f)
+        return true
+    }
+    if s.screen!="Scores"{return false}
+    if a=="assess:link" || a.starts_with("assess:unlink:"){
+        let target=s.assess.current.target
+        source_change(mut s.assess.current.links,s.c,target,r)
+        return true
+    }
+    if a=="assess:now"{exam_set(mut s.assess.current.values,17,sheet_utc(r.now));return true}
+    if a.starts_with("assess:extra:") && i<2 {exam_set(mut s.assess.current.extra,i,r.value);return true}
+    if s.assess.mse || s.tool==1{return false}
+    let fields=reason.fields(s.tool)
+    let step=s.assess.step
+    if a=="assess:all"{s.assess.step=0}
+    else if a=="assess:next" {
+        let n=next_score(s,step)
+        s.assess.step=if n<fields.len(){n+1}else{0}
+    }else if a=="assess:prev" && step>0 && step<=fields.len(){
+        s.assess.step-=1
+        while s.assess.step>0 && !reason.active(s.tool,s.picks,s.assess.step-1){s.assess.step-=1}
+    }else if a.starts_with("assess:why:") && i<fields.len(){
+        exam_set(mut s.assess.current.reasons,i,r.value)
+        return true
+    }else if a.starts_with("assess:tap:") && bits.len()==4 && step>0 && step<=fields.len(){
+        let n=step-1
+        if (std.num.parse_u64(bits[2]) ?? 999)!=n || i>=fields[n].choices.len(){return true}
+        score_pick(mut s,n,i)
+        if i>0 && !untestable(fields[n].choices[i]){
+            let next=next_score(s,step)
+            s.assess.step=if next<fields.len(){next+1}else{0}
+        }
+    }else{return false}
+    f.reset=true
+    true
+}
+
+priv fn score_extra(tool:u64)->Vec<str>{
+    match tool {
+        3=>["Resuscitation during Apgar assessment","Apgar interval / concurrent support notes"],
+        4=>["Pupils","Other neurological observations"],
+        _=>[]
+    }
+}

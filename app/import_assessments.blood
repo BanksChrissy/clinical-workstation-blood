@@ -1,0 +1,169 @@
+namespace station
+
+priv fn original_value(d:std.json.DocNode,key:str)->str{
+    let value=d.get(key) ?? return ""
+    chart.legacy_scalar(value)
+}
+
+priv fn original_pick(options:Vec<str>,value:str)->u64{
+    for i in 0..options.len(){
+        if options[i]==value{return i}
+    }
+    0
+}
+
+// Only exact labels in the current assessment catalogue are selectable.
+// Numeric totals and free text never become new component observations.
+priv fn legacy_assessment(kind:str,d:std.json.DocNode,mode:str)->Option<ScoreForm>{
+    let idx:u64=match kind {
+        "RACE assessment"=>0,"NIHSS assessment"=>2,"Apgar assessment"=>3,
+        "GCS assessment"=>4,"RASS assessment"=>5,"Mental status examination"=>6,
+        _=>return .None
+    }
+    let form=ScoreForm{tool:idx,mode:mode.clone(),values:Vec.filled<str>(21,"")}
+    let limits:Vec<str>=[]
+    let prior=original_value(d,"Assessment limitations")
+    if !prior.is_empty(){limits.push(move prior)}
+    if idx==6 {
+        let labels=mse_labels()
+        for i in 0..labels.len(){form.values[i]=original_value(d,labels[i])}
+    }else{
+        let fields=reason.fields(idx)
+        for i in 0..fields.len(){
+            let entry=fields[i]
+            let value=original_value(d,entry.label)
+            let choice=original_pick(entry.choices,value)
+            if choice==0 && !value.is_empty(){return .None}
+            form.picks=reason.choose(form.picks,i,choice)
+            let reason_text=original_value(d,"${entry.label} — untestable reason")
+            form.reasons.push(move reason_text)
+        }
+        for label in score_extra(idx){form.extra.push(original_value(d,label))}
+    }
+    form.values[17]=original_value(d,"Assessment time")
+    form.values[18]=original_value(d,"Time certainty")
+    form.values[19]=original_value(d,"Assessment context")
+    form.values[20]=std.text.join(limits,"\n")
+    .Some(move form)
+}
+
+priv fn original_survey(d:std.json.DocNode)->SurveyRecord{
+    SurveyRecord{airway:original_value(d,"Airway"),breathing:original_value(d,"Breathing"),
+        circulation:original_value(d,"Circulation"),disability:original_value(d,"Disability"),
+        exposure:original_value(d,"Exposure / environment"),observations:original_value(d,"Immediate threats / observations"),
+        care:original_value(d,"Immediate care already performed (summary)"),limits:original_value(d,"Examination limitations")}
+}
+
+priv fn original_marks(d:std.json.DocNode)->Vec<str>{
+    let gates:Vec<str>=["upper","lower","chest","low-flow","vasodilatory","rhythm","focal","global",
+        "behavior","bleeding","local","ob","infection","allergy","toxic","injury","environment",
+        "child","response","mimic","disposition"]
+    let marks=Vec.filled<str>(reason.gates().len(),"")
+    if gates.len()!=marks.len() || original_value(d,"invalidated")=="true" {return marks}
+    let findings=d.get("findings") ?? return marks
+    if !findings.is_object(){return marks}
+    let global_scope=original_value(d,"selection")=="global"
+    let selected=std.json.decode<Vec<str>>(original_value(d,"gates")) ?? []
+    let seen=Set.new<str>()
+    for i in 0..gates.len(){
+        if !global_scope && !selected.contains(gates[i]){continue}
+        let labels=reason.findings(i)
+        for j in 0..labels.len(){
+            let id=labels[j]
+            if global_scope && seen.contains(id){continue}
+            let code:u64=match original_value(findings,id) {
+                "present"=>1, "absent"=>2, "uncertain"=>3, _=>0
+            }
+            if code==0{continue}
+            let changed=reason.choose(marks[i],j,code)
+            marks[i]=move changed
+            seen.insert(id.clone())
+        }
+    }
+    marks
+}
+
+priv fn enrich_original(mut e:chart.Event,d:std.json.DocNode,mode:str,links:Vec<u64>){
+    let forms=form_names()
+    for i in 0..14{
+        if i==11 || e.kind!=forms[i]{continue}
+        let detail=DetailDraft{form:i,link:e.link,mode:mode.clone()}
+        for field in form_fields(i){detail.values.push(original_value(d,field.label))}
+        if exam_any(detail.values){e.structured=std.json.encode(detail)}
+        return
+    }
+    if e.kind=="Medication" && has_med(e) && (mode=="Adult" || mode=="Pediatric") {
+        let med=std.json.decode<MedRecord>(e.structured) ?? return
+        if med.mode=="Unspecified"{med.mode=mode.clone();e.structured=std.json.encode(med)}
+    }else if e.kind=="Vitals"{
+        e.vitals.mode=mode.clone()
+    }else if is_care(e){
+        let entry=std.json.decode<CareEntry>(e.structured) ?? return
+        entry.mode=mode.clone()
+        e.structured=std.json.encode(entry)
+    }else if e.kind=="Primary survey"{
+        e.structured=std.json.encode(original_survey(d))
+    }else if e.kind=="Physical assessment"{
+        let id=original_value(d,"Region ID")
+        let view=original_value(d,"View")
+        let finding=original_value(d,"Finding")
+        if !body_ids().contains(id) || !body_findings().contains(finding) || (view!="Anterior" && view!="Posterior"){return}
+        e.structured=std.json.encode(PhysicalObservation{region_id:id,part:original_value(d,"Region"),view,finding,
+            detail:original_value(d,"Details")})
+    }else if e.kind=="Diagnostic assessment"{
+        let snapshot=d.get("Finding-state snapshot") ?? return
+        if original_value(snapshot,"schema")!="resus-record.findings.v1"{return}
+        let session=blank(0)
+        session.marks=original_marks(snapshot)
+        if original_value(snapshot,"selection")=="global"{
+            for i in 0..session.marks.len(){if !session.marks[i].is_empty(){session.exam.global.push(i)}}
+        }
+        session.exam.note=original_value(snapshot,"customNotes")
+        for label in exam_fields(){session.exam.documents.push(original_value(d,label))}
+        e.structured=std.json.encode(ExamRecord{snapshot:exam_snapshot(session),assessment:exam_entries(session)})
+    }else if legacy_assessment(e.kind,d,mode) is .Some(form){
+        form.links=links.clone()
+        e.label=if form.tool==6{"MSE"}else{reason.tools()[form.tool].clone()}
+        e.structured=std.json.encode(form)
+        if form.tool!=6 && !reason.evaluate(form.tool,form.picks,"","",false,false).complete {e.pending=true}
+    }
+}
+
+// Keep the original audit order. A void is a byte-for-byte snapshot of
+// its preceding version, including any enrichment applied to that version.
+priv fn recover_assessments(mut c:chart.Chart){
+    let doc=std.json.Doc.parse_with(c.source_v59,std.json.ParseOptions{max_depth:44}) ?? return
+    let state=doc.root().get("state") ?? return
+    let events=state.get("events") ?? return
+    let originals=Map.new<str,u64>()
+    let scan=events.elems()
+    for i in 0..c.events.len(){
+        let node=scan.next(events) ?? return
+        if c.events[i].target==0 { originals.insert(original_value(node,"id"),i+1) }
+    }
+    let rows=events.elems()
+    let latest=Vec.filled<u64>(c.events.len(),0)
+    let modes=Vec.filled<str>(c.events.len(),"")
+    for i in 0..c.events.len(){
+        let node=rows.next(events) ?? return
+        let row=c.events[i]
+        let root=if row.target>0{row.target-1}else{i}
+        if row.target==0{
+            let mode=original_value(node,"mode")
+            if mode=="Adult" || mode=="Pediatric"{modes[root]=move mode}
+        }
+        let e=row.clone()
+        if e.voided{
+            let before=c.events[latest[root]]
+            e.structured=before.structured.clone()
+            e.vitals=before.vitals.clone()
+            e.label=before.label.clone()
+            e.pending=before.pending
+        }else{
+            let key=if e.target==0{"data"}else{"replacement"}
+            if node.get(key) is .Some(data){enrich_original(mut e,data,modes[root],chart.legacy_links(data,originals) ?? [])}
+        }
+        c.events[i]=move e
+        latest[root]=i
+    }
+}

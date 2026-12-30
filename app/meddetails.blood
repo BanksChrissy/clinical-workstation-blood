@@ -136,7 +136,9 @@ test "only bounded plain decimals are used for exact administration totals" {
 }
 
 test "editing a preset unlinks stale evidence without erasing the correction" {
-    let s=example(1000000)
+    let s=blank(1000000)
+    s.group="Adult"
+    s.c.weight="68"
     s.fields[15]="Measured"
     test_drug_action(mut s,"drug:quick","")
     test_drug_action(mut s,"drug:hot:Epinephrine","")

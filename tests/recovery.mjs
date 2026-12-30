@@ -259,11 +259,10 @@ test('draft-only work survives archive swaps and portable restore without leakin
   assert.deepEqual(doc.workspace.archived_forms, [])
   assert.equal(doc.workspace.c.events.length, 0)
   tap('confirm:new')
-  assert.equal(state().archives.length, 2)
+  assert.equal(state().archives.length, 1)
   assert.equal(state().vit.hr, '')
   tap('title', 'Other case')
   go('Cases')
-  tap('confirm:drop:0')
   tap('confirm:restore:0')
   const checkDrafts = () => {
     assert.equal(state().c.title, '')
@@ -300,7 +299,8 @@ test('facility selection fills a disposition draft and never overwrites an enter
   tap('care:value:0', 'Transfer')
   const directory = tap('dir:open')
   assert.equal(directory.resource, 'Facilities')
-  const chosen = node('doc:1').text
+  const code = JSON.parse(assets.Facilities)[0].code
+  const chosen = node('doc:1').text + (code?' ('+code+')':'')
   tap('doc:1')
   tap('care:destination')
   assert.equal(node('care:value:0').text, 'Transfer')
@@ -421,7 +421,7 @@ test('a source-only vitals draft cannot be replaced by an edit or another reasse
   go('Cases')
   tap('confirm:new')
   go('Cases')
-  tap('confirm:restore:1')
+  tap('confirm:restore:0')
   go('Vitals')
   assert.equal(state().linked, 1)
   assert(node('unlink'))

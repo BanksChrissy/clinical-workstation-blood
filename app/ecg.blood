@@ -11,6 +11,9 @@ priv struct EcgLead {
 @derive(std.Json)
 priv struct Ecg {
     active: u64 = 0
+    target:u64=0
+    revision:u64=0
+    schema:str="lead-findings-v1"
     leads: Vec<EcgLead> = []
 }
 
@@ -52,13 +55,20 @@ priv fn ecg_summary(e: Ecg) -> Vec<str> {
 }
 
 priv fn has_ecg_draft(s: Desk) -> bool {
-    !ecg_summary(s.ecg).is_empty()
+    s.ecg.target>0 || !ecg_summary(s.ecg).is_empty()
+}
+
+priv fn is_ecg(e:chart.Event)->bool{
+    if e.kind!="ECG" || !e.structured.contains("lead-findings-v1"){return false}
+    let d=std.json.decode<Ecg>(e.structured) ?? return false
+    d.schema=="lead-findings-v1" && d.leads.len()<=12 && !d.leads.is_empty() && std.text.join(ecg_summary(d),"\n")==e.detail
 }
 
 priv fn ecg(mut p: Page, s: Desk) {
     let e = s.ecg
     let names = ecg_grid()
-    paragraph(mut p, "Enter observed findings only. Unmarked leads stay unrecorded. This panel does not interpret a tracing.", true)
+    if e.target>0{pair(mut p,"Editing #${e.target}","open:${e.target}","Discard edit","confirm:exam:ecgDiscard")}
+    paragraph(mut p, "Select observed findings. Unmarked leads stay blank.", true)
     let w = (p.w - 24) / 4
     let x = p.x
     let y = p.y
@@ -79,7 +89,7 @@ priv fn ecg(mut p: Page, s: Desk) {
         let options = ecg_options()
         let groups: Vec<str> = ["ST segment", "T wave", "QRS", "Other observations"]
         let starts: Vec<u64> = [0, 2, 6, 12, 17]
-        let cols: u64 = if p.w >= 880 { 4 } else if p.w >= 440 { 2 } else { 1 }
+        let cols: u64 = if p.w >= 880 { 4 } else if p.w >= 314 { 2 } else { 1 }
         let width = (p.w + 8) / cols - 8
         for g in 0..groups.len() {
             heading(mut p, groups[g])
@@ -104,7 +114,7 @@ priv fn ecg(mut p: Page, s: Desk) {
         paragraph(mut p, "Select a lead to begin. You can record multiple observations and a note for each lead.", true)
     } else {
         for line in lines { paragraph(mut p, line, false) }
-        full(mut p, "Record lead findings", "ecg:record", 1)
+        full(mut p,if e.target>0{"Save correction"}else{"Record lead findings"}, "ecg:record", 1)
     }
     heading(mut p, "Recorded findings  /  UTC")
     let rows = chart.effective(s.c)
@@ -115,6 +125,19 @@ priv fn ecg(mut p: Page, s: Desk) {
 }
 
 priv fn ecg_event(mut s: Desk, r: Request, mut f: Frame) {
+    if r.act=="ecg:edit" && s.screen=="Timeline" {
+        let e=chart.lookup(s.c,s.edit) ?? return
+        if !is_ecg(e){return}
+        if has_ecg_draft(s){f.notice="Review the open ECG draft first."}
+        else{
+            s.ecg=std.json.decode<Ecg>(e.structured) ?? return
+            s.ecg.active=0
+            s.ecg.target=e.id
+            s.ecg.revision=chart.revisions(s.c,e.id).len()
+        }
+        navigate(mut s,"ECG",mut f)
+        return
+    }
     if s.screen != "ECG" { return }
     let a = r.act
     let count = ecg_grid().len()
@@ -128,10 +151,19 @@ priv fn ecg_event(mut s: Desk, r: Request, mut f: Frame) {
         let lines = ecg_summary(s.ecg)
         if lines.is_empty() { f.notice = "Choose a lead and add findings first."; return }
         let detail = std.text.join(lines, "\n")
-        if chart.record(mut s.c, r.now, "ECG", "12-lead ECG findings", detail) == 0 {
+        let data=std.json.encode(s.ecg)
+        if data.len()>131072 || detail.len()>65536 {f.notice="Shorten the lead notes.";return}
+        if s.ecg.target>0 {
+            let id=s.ecg.target
+            if chart.revisions(s.c,id).len()!=s.ecg.revision || !chart.amend(mut s.c,id,r.now,"12-lead ECG findings",detail){
+                f.notice="Source changed. Review the original before reapplying."
+                return
+            }
+        }else if chart.record(mut s.c, r.now, "ECG", "12-lead ECG findings", detail) == 0 {
             f.notice = "Unable to record. Draft retained."
             return
         }
+        s.c.events[s.c.events.len()-1].structured=move data
         s.ecg = Ecg {}
         f.notice = "Lead findings recorded"
         f.reset = true

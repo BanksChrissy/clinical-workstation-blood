@@ -1,0 +1,70 @@
+namespace station
+
+// Compare every persisted field, observation and timestamp. A case with a
+// similar name, a changed value or any other event is never a match.
+priv fn stock_chart(c:chart.Chart)->bool {
+    if c.title!="Training case 01" || c.events.len()!=9 {return false}
+    let t=c.opened
+    let expected=chart.fresh(t)
+    expected.title = "Training case 01"
+    expected.age = "54"
+    expected.sex = "Female"
+    expected.mode = "Adult"
+    expected.complaint = "Shortness of breath"
+    expected.history = "Fictional exercise. Symptoms began while walking, 20 minutes before arrival."
+    expected.allergies = "Unknown"
+    expected.weight = "68"
+    expected.recorder = "Simulation"
+    let _ = chart.record(mut expected, t, "Assessment", "Initial contact", "Seated upright • speaking in short phrases")
+    let pulse: Vec<str> = ["112","110","106","108","102","98"]
+    let oxygen: Vec<str> = ["92","93","94","94","95","96"]
+    let resp: Vec<str> = ["26","25","24","22","22","20"]
+    let sys: Vec<str> = ["152","148","146","144","142","138"]
+    let dia: Vec<str> = ["86","84","82","82","80","78"]
+    for i in 0..6 {
+        let _ = chart.record_vitals(mut expected, t + 60000 + 120000 * i,
+            chart.Vitals { hr: pulse[i].clone(), sbp: sys[i].clone(), dbp: dia[i].clone(), rr: resp[i].clone(), spo2: oxygen[i].clone() })
+    }
+    let _ = chart.record(mut expected, t + 180000, "Procedure", "12-lead ECG", "Acquisition documented • simulation")
+    let _ = chart.record(mut expected, t + 580000, "Assessment", "Repeat assessment", "Speaking in longer phrases at rest")
+    c==expected
+}
+
+priv fn untouched(s:Desk)->bool {
+    // Retain any in-progress work, including older edit or calculator values
+    // which do not appear in the unfinished-work list.
+    if !safe(s) || !draft_names(s).is_empty() || s.edit!=0 || s.vital_edit!=0 || !s.draft.is_empty() ||
+        s.group!="Adult" || s.rapid.performer!="" || s.confirmed || s.med.edit!=0 || s.sheets.editing!=0 ||
+        s.sheets.source!=0 || s.sheets.seed!="" || exam_any(s.marks) {return false}
+    let defaults=blank(s.c.opened)
+    for i in 0..50 {
+        if i!=31 && s.fields[i]!=defaults.fields[i]{return false}
+    }
+    true
+}
+
+priv fn upgrade_blank(mut s:Desk,now:u64) {
+    s.upgrade=4
+    for j in 0..s.archives.len(){
+        let i=s.archives.len()-1-j
+        if !stock_chart(s.archives[i]) {continue}
+        if i<s.archived_forms.len() {
+            if !s.archived_forms[i].is_empty(){
+                let old=std.json.decode<Desk>(s.archived_forms[i]) ?? continue
+                if !untouched(old){continue}
+            }
+            let _=s.archived_forms.remove(i) ?? return
+        }
+        let _=s.archives.remove(i) ?? return
+    }
+    if stock_chart(s.c) && untouched(s){
+        let clean=blank(now)
+        clean.dark=s.dark
+        clean.favorites=s.favorites.clone()
+        clean.directory.provider=s.directory.provider.clone()
+        clean.med.pins=s.med.pins.clone()
+        clean.archives=s.archives.clone()
+        clean.archived_forms=s.archived_forms.clone()
+        s=move clean
+    }
+}

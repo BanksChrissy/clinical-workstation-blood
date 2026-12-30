@@ -4,6 +4,7 @@ namespace chart
 /// Values stay in their original units and never acquire inferred defaults.
 @derive(std.Json, Eq)
 pub struct Vitals {
+    pub mode: str = ""
     pub hr: str = ""
     pub sbp: str = ""
     pub dbp: str = ""
@@ -45,11 +46,22 @@ pub struct Event {
     pub undo_of: u64 = 0
     pub pending: bool = false
     pub reason: str = ""
+    pub performer: str = ""
+    pub color: str = ""
     pub author: str = ""
 }
 
 @derive(std.Json, Eq)
+pub struct EncounterProfile {
+    pub scope: str = ""
+    pub basis: str = ""
+    pub details: Vec<str> = []
+    pub colors: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
 pub struct Chart {
+    pub profile: EncounterProfile = EncounterProfile {}
     pub opened: u64 = 0
     pub title: str = ""
     pub age: str = ""
@@ -76,7 +88,7 @@ pub struct Timing {
 pub fn fresh(now: u64) -> Chart { Chart { opened: now } }
 
 pub fn has_content(c: Chart) -> bool {
-    !c.crew.is_empty() || !c.recorder.trim().is_empty() || (!c.mode.is_empty() && c.mode != "Unspecified") ||
+    c.profile!=(EncounterProfile{}) || !c.crew.is_empty() || !c.recorder.trim().is_empty() || (!c.mode.is_empty() && c.mode != "Unspecified") ||
     !c.source_v59.is_empty() || !c.events.is_empty() || !c.title.trim().is_empty() || !c.age.trim().is_empty() ||
     !c.sex.trim().is_empty() || !c.weight.trim().is_empty() || !c.complaint.trim().is_empty() ||
     !c.history.trim().is_empty() || !c.allergies.trim().is_empty() || !c.medications.trim().is_empty()

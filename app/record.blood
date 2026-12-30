@@ -2,9 +2,11 @@ namespace station
 
 priv fn report(c:chart.Chart)->str {
     let lines:Vec<str>=["BLOOD  /  FICTIONAL CASE ONLY","Handoff · UTC",chart.handoff(c),"","Complete timeline · UTC"]
+    if !c.crew.is_empty(){lines.push("Team · ${std.text.join(c.crew,", ")}")}
     for e in chart.effective(c) {
         let status=if e.pending {"   [pending]"}else{""}
-        lines.push("${chart.clock_utc(e.t)}    #${e.id}    ${e.label}$status\n${e.detail}")
+        let who=if e.performer==""{""}else{"   /   ${e.performer}"}
+        lines.push("${chart.clock_utc(e.t)}    #${e.id}    ${e.label}$status$who\n${e.detail}")
     }
     let totals=med_totals_report(c)
     if !totals.is_empty(){lines.push("");lines.push(move totals)}
@@ -23,7 +25,7 @@ priv fn cases(mut p:Page,s:Desk) {
     if !draft_names(s).is_empty() {
         full(mut p,"Review unfinished work","reviewWork",3)
     }
-    pair(mut p,"Load demo","confirm:demo","New case","confirm:new")
+    full(mut p,"New case","confirm:new",2)
     full(mut p,"Import fictional v59 or Blood JSON","import",0)
     full(mut p,"Export all cases and drafts","archive:export",0)
     heading(mut p,"Archive  /  ${s.archives.len()} of 20")
@@ -97,6 +99,13 @@ priv fn cpr_clock(rows: Vec<chart.Event>, now: u64) -> CprClock {
 priv fn resus(mut p:Page,s:Desk,now:u64) {
     let rows = chart.effective(s.c)
     let c = cpr_clock(rows, now)
+    if encounter_closed(s.c){
+        heading(mut p,"Case closed")
+        paragraph(mut p,"CPR duration   ${chart.duration(c.total)}",false)
+        full(mut p,"Review handoff or reopen","go:Handoff",1)
+        for j in 0..rows.len(){let e=rows[rows.len()-1-j];if !resus_kind(e).is_empty() || e.kind=="Medication"{timeline_row(mut p,e)}}
+        return
+    }
     if c.active || c.paused || c.rhythm > 0 { p.f.running = true }
     rapid_timers(mut p,rows,c,now)
     if s.rapid.target>0 && !s.rapid.hidden {rapid_editor(mut p,s);return}
@@ -117,6 +126,7 @@ priv fn resus(mut p:Page,s:Desk,now:u64) {
     pair(mut p, "ROSC", "resus:ROSC", "Rearrest", "resus:Rearrest")
     pair(mut p,"Undo last action","confirm:undo","Shock delivered","rapid:shock")
     rapid_controls(mut p,s)
+    pair(mut p,"Full forms","case:forms","Post-ROSC","case:form:7")
     let crew: Vec<str> = []
     if !s.c.crew.is_empty() {
         crew.push("")

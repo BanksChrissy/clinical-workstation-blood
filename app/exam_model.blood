@@ -1,0 +1,102 @@
+namespace station
+
+// A study estimate is tied to one explicit source, its revision and population.
+// No earlier result can satisfy a newer incomplete observation.
+priv struct ModelInput {
+    id:u64=0
+    stamp:u64=0
+    observed:bool=false
+    key:str=""
+    picks:str=""
+    raw:str=""
+    reason:str=""
+}
+
+priv fn adult_evidence(s:Desk)->bool {
+    s.group=="Adult" && s.c.profile.scope!="Neonatal" && s.c.profile.scope!="Obstetric / perinatal"
+}
+
+priv fn model_input(s:Desk,i:u64)->ModelInput{
+    let m=ModelInput{}
+    for e in chart.effective(s.c){
+        let sample=ModelInput{id:e.id,stamp:e.t}
+        let raw_time:str=""
+        let mode:str=""
+        if is_assessment(e) {
+            let d=std.json.decode<ScoreForm>(e.structured) ?? continue
+            if d.tool!=i {continue}
+            mode=d.mode.clone()
+            sample.picks=d.picks.clone()
+            sample.raw=d.bnp.clone()
+            raw_time=exam_field(d.values,17)
+            if e.pending {sample.reason="The latest assessment is incomplete."}
+        }else if i==1 && e.kind=="Lab / investigation" && is_detail(e){
+            let d=std.json.decode<DetailDraft>(e.structured) ?? continue
+            if d.form!=11 || std.text.ascii_lower_str(exam_field(d.values,0))!="bnp"{continue}
+            mode=d.mode.clone()
+            raw_time=exam_field(d.values,6)
+            sample.raw=exam_field(d.values,2)
+            sample.picks=match exam_field(d.values,1) {"Result available"=>"01","Reviewed"=>"02",_=>""}
+            if std.text.ascii_lower_str(exam_field(d.values,3)).replace(" ","")!="pg/ml" {
+                sample.reason="The latest BNP requires separate pg/mL units."
+            }
+        }else if i==1 && is_care(e) {
+            let d=std.json.decode<CareEntry>(e.structured) ?? continue
+            if d.id!=2 || std.text.ascii_lower_str(d.values[0].trim())!="bnp" {continue}
+            mode=d.mode.clone()
+            raw_time=exam_field(d.extra,3)
+            sample.raw=d.values[2].clone()
+            sample.picks=match d.values[1] {"Result available"=>"01","Reviewed"=>"02",_=>""}
+            if std.text.ascii_lower_str(exam_field(d.extra,0)).replace(" ","")!="pg/ml" {
+                sample.reason="The latest BNP requires separate pg/mL units."
+            }
+        }else{
+            let original=s.c.events[e.id-1]
+            let test_name=if i==0{"RACE"}else{"BNP"}
+            if !((original.kind=="Assessment" || (i==1 && original.kind=="Diagnostic")) && original.label==test_name) && original.kind!="$test_name assessment" {continue}
+            sample.reason="The latest source lacks intact structured data."
+        }
+        if !raw_time.is_empty(){
+            if sheet_datetime(raw_time) is .Some(t) {sample.stamp=t;sample.observed=true}
+            else{sample.reason="Check the source time before using this model."}
+        }
+        if mode!="Adult" {sample.reason="The source was recorded outside adult mode."}
+        if sample.stamp>=m.stamp {m=move sample}
+    }
+    if m.id==0{m.reason="No matching recorded source.";return m}
+    if !adult_evidence(s) {m.reason="Requires an eligible adult study population."}
+    let result=reason.evaluate(i,m.picks,m.raw,"",false,false)
+    if m.reason.is_empty() && !result.complete {m.reason=result.label.clone()}
+    if m.reason.is_empty(){
+        m.key="${m.id}/${chart.revisions(s.c,m.id).len()}/${s.c.profile.scope}/${s.c.age}"
+    }
+    m
+}
+
+priv fn exam_models(mut p:Page,s:Desk) {
+    for i in 0..2 {
+        let m=model_input(s,i)
+        let name=reason.tools()[i]
+        heading(mut p,reason.target(i))
+        if m.id>0{
+            let basis=if m.observed{"Observed"}else{"Documented"}
+            row(mut p,"Source #${m.id} · $name","$basis ${sheet_utc(m.stamp)} UTC","open:${m.id}")
+        }
+        if !m.reason.is_empty(){
+            paragraph(mut p,m.reason,true)
+            full(mut p,"Open $name","assess:open:$i",0)
+            continue
+        }
+        let prior=exam_field(s.exam.priors,i)
+        let confirmed=exam_field(s.exam.agreements,i)==m.key
+        let result=reason.evaluate(i,m.picks,m.raw,prior,true,confirmed)
+        paragraph(mut p,result.label,false)
+        paragraph(mut p,reason.context(i),true)
+        field(mut p,"Prior excluding this test · %",prior,"exam:prior:$i",[])
+        p.f.nodes[p.f.nodes.len()-1].input_kind="number"
+        field(mut p,"Study context matches",if confirmed{"Confirmed"}else{"Not confirmed"},"exam:agree:$i",["Not confirmed","Confirmed"])
+        paragraph(mut p,result.estimate,false)
+        paragraph(mut p,reason.limitations(i),true)
+        paragraph(mut p,reason.source(i),true)
+    }
+}

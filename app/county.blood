@@ -1,0 +1,317 @@
+namespace station
+
+// Single-dose review from the archived v59 county-dose.mjs. Reference
+// calculations remain separate from orders, preparations and actual doses.
+@derive(std.Json)
+priv struct CountyDose {
+    key:str=""
+    index:u64=0
+    route:str=""
+    dose:str=""
+    stock:str=""
+    unit:str=""
+    ml:str=""
+    age:bool=false
+    order:bool=false
+    io:bool=false
+}
+
+priv struct CountyRow {
+    item:calc.Reference
+    role:str
+    blocked:str
+    matched:bool=false
+}
+
+priv struct CountyResult {
+    error:str=""
+    dose:str=""
+    nonliquid:bool=false
+    more:bool=false
+    report:calc.Report=calc.Report{}
+}
+
+// Match the plain-decimal and precision bounds of the county calculator.
+priv fn county_decimal(v:str)->bool{
+    if !med_decimal(v,false) || v.ends_with(".") || v.len()>20{return false}
+    let i:u64=0
+    while i<v.len() && v.byte(i)==48 {i+=1}
+    v[i..].clone().replace(".","").len()<=12
+}
+
+priv fn county_key(s:Desk)->str {
+    let values:Vec<str>=["${s.c.opened}","${s.item}",s.group.clone(),s.c.weight.clone(),
+        s.fields[15].clone(),s.c.age.clone(),s.directory.provider.clone()]
+    std.json.encode(values)
+}
+
+priv fn county_ready(s:Desk)->bool {county_decimal(s.c.weight) && med_ready(s)}
+
+priv fn county_rows(s:Desk,d:Document)->Vec<CountyRow> {
+    let rows:Vec<CountyRow>=[]
+    let names=calc.meds()
+    if s.item==0 || s.item>names.len() || names[s.item-1]!=d.title ||
+       d.labels.len()!=2 || (s.group!="Adult" && s.group!="Pediatric") {return rows}
+    let adult=s.group=="Adult"
+    let provider=s.directory.provider
+    let labels=d.labels[if adult {0}else{1}].split("\n")
+    let kg=if county_ready(s){s.c.weight.clone()}else{""}
+    let entries=calc.references(s.item-1,adult,kg,s.fields[15])
+    for r in entries {
+        let e=r.entry
+        // Identify a row by the source label. The exactly-20 kg boundary
+        // note can disappear, so adjacent rows cannot be joined by position.
+        let role:str=""
+        for label in labels {
+            for level in ["EMT","AEMT","Paramedic","Check scope"] {
+                if label=="$level   /   ${e.label}"{role=level.clone()}
+            }
+        }
+        let restricted=(provider=="EMT" && role=="AEMT") ||
+            ((provider=="EMT" || provider=="AEMT") && role=="Paramedic")
+        let valid=false
+        let matched=false
+        for page in e.pages{
+            if page>=120 || (adult && page<72) || (!adult && page>=72){
+                valid=true
+                if page==s.guide.pathway {matched=true}
+            }
+        }
+        let blocked=if role=="" {"Card format changed. Check the full pathway."}
+            else if restricted {"Outside the selected level · $provider"}
+            else if e.supplemental {"Supplemental reference only"}
+            else if e.manual {"Manual review only"}
+            else if role=="Check scope" || !valid || !guide_providers().contains(provider) {"Check the source pathway"}
+            else if r.disabled {r.display.clone()}
+            else if e.routes.is_empty() || r.values.is_empty() || r.values.len()>2 {"Check weight and precision"}
+            else {""}
+        rows.push(CountyRow{item:r.clone(),role,blocked,matched})
+    }
+    rows
+}
+
+priv fn county_age(e:calc.Entry)->str{
+    if e.label.contains("age ≥6") {"Age is at least 6 and under 12 years"}
+    else if e.label.contains("age ≥8") {"Age is at least 8 years"}
+    else {""}
+}
+
+priv fn county_io(s:Desk)->bool{
+    s.directory.provider=="AEMT" && s.group=="Pediatric" && s.guide.review.route=="IO"
+}
+
+priv fn county_solid(name:str,e:calc.Entry,route:str)->bool{
+    e.unit=="sprays" || e.label.contains("nasal product") || route=="Sublingual" ||
+        (route=="Oral" && (name.starts_with("Aspirin") || name.starts_with("Ondansetron")))
+}
+
+priv fn county_units(unit:str)->Vec<str>{
+    let mass:Vec<str>=["micrograms","mg","g"]
+    if mass.contains(unit){mass}else{[unit.clone()]}
+}
+
+priv fn county_strengths(name:str,e:calc.Entry)->Vec<str>{
+    if e.concentration>0.0 {[calc.format_number(e.concentration)]}
+    else if name=="Lidocaine, IO analgesia" {["10","20"]}
+    else {[]}
+}
+
+priv fn county_result(s:Desk,d:Document,row:CountyRow)->CountyResult {
+    let x=s.guide.review
+    let r=row.item
+    let e=r.entry
+    if x.key!=county_key(s) || !row.blocked.is_empty() || r.values.is_empty() {
+        return CountyResult{error:"Reopen the regimen for the current case."}
+    }
+    if !e.routes.contains(x.route){return CountyResult{error:"Select the route."}}
+    if !county_age(e).is_empty(){
+        if !x.age {return CountyResult{error:"Confirm the age restriction."}}
+        if !s.c.age.is_empty(){
+            let age=std.num.parse_u64(s.c.age) ?? 0
+            if (e.label.contains("age ≥6") && (age<6 || age>=12)) || (e.label.contains("age ≥8") && age<8) {
+                return CountyResult{error:"The recorded age conflicts with this pathway."}
+            }
+        }
+    }
+    if e.requires_order && !x.order {return CountyResult{error:"Confirm the physician order."}}
+    if county_io(s) && !x.io {return CountyResult{error:"Check the pediatric IO restriction on p. 158."}}
+    let dose=calc.format_number(r.values[0])
+    if r.values.len()>1 {
+        let n=std.num.parse_f64(x.dose) ?? 0.0
+        if !county_decimal(x.dose) || n<r.values[0] || n>r.values[1] {
+            return CountyResult{error:"Enter a dose within ${r.display}."}
+        }
+        dose=x.dose.clone()
+    }
+    if county_solid(d.title,e,x.route){return CountyResult{dose,nonliquid:true}}
+    if e.unit!="mL" && (!county_decimal(x.stock) || !county_decimal(x.ml) || !county_units(e.unit).contains(x.unit)) {
+        return CountyResult{error:"Enter the label amount, unit and corresponding volume in mL."}
+    }
+    let order=calc.Order{delivery:"Bolus",dose:dose.clone(),unit:e.unit.clone(),
+        amount:x.stock.clone(),concentration_unit:x.unit.clone(),volume:x.ml.clone()}
+    let q=calc.calculate(order)
+    if !q.ok{return CountyResult{error:q.error.clone()}}
+    let strengths=county_strengths(d.title,e)
+    if !strengths.is_empty(){
+        let exact=false
+        for amount in strengths {
+            order.dose=amount.clone()
+            let check=calc.calculate(order)
+            if check.ok && check.volume=="1 mL"{exact=true}
+        }
+        if !exact {return CountyResult{error:"Strength mismatch. Check ${std.text.join(strengths," or ")} ${e.unit}/mL."}}
+    }
+    if q.volume.len()>30{return CountyResult{error:"Volume exceeds display precision."}}
+    let more=e.unit!="mL" && (std.num.parse_f64(q.volume_ml) ?? 0.0)>(std.num.parse_f64(x.ml) ?? 0.0)
+    CountyResult{dose,more,report:q}
+}
+
+priv fn county_confirm(mut p:Page,label:str,checked:bool,action:str){
+    paragraph(mut p,label,true)
+    full(mut p,if checked {"✓ Confirmed · tap to clear"}else{"Confirm"},action,if checked{1}else{0})
+}
+
+priv fn county_editor(mut p:Page,s:Desk,d:Document,row:CountyRow){
+    let e=row.item.entry
+    let x=s.guide.review
+    let opts=e.routes.clone()
+    opts.insert(0,"") ?? ()
+    field(mut p,"Route",x.route,"guide:route",opts)
+    if !e.routes.contains(x.route){return}
+    let restriction=county_age(e)
+    if restriction!="" {county_confirm(mut p,restriction,x.age,"guide:ageOK")}
+    if e.requires_order {county_confirm(mut p,"Required physician order verified",x.order,"guide:orderOK")}
+    if county_io(s){county_confirm(mut p,"AEMT pediatric IO · unconscious or unresponsive only (p. 158)",x.io,"guide:ioOK")}
+    if row.item.values.len()>1{field(mut p,"Selected dose · ${e.unit}",x.dose,"guide:dose",[])}
+    if e.unit!="mL" && !county_solid(d.title,e,x.route) {
+        let strengths=county_strengths(d.title,e)
+        if !strengths.is_empty(){paragraph(mut p,"Verify ${std.text.join(strengths," or ")} ${e.unit}/mL.",false)}
+        drug_fields(mut p,"Label amount",x.stock,"guide:stock",[],"Amount unit",x.unit,"guide:stockUnit",county_units(e.unit))
+        field(mut p,"Label volume · mL",x.ml,"guide:ml",[])
+    }
+    let result=county_result(s,d,row)
+    if result.error!="" {paragraph(mut p,result.error,true);return}
+    let report=result.report
+    let amount="${result.dose} ${e.unit}"
+    let total=if result.nonliquid || e.unit=="mL"{amount.clone()}else{"$amount → ${report.volume}"}
+    paragraph(mut p,"${d.title}   /   ${x.route}\n$total",false)
+    if result.nonliquid {paragraph(mut p,"Verify the product. No liquid conversion for this route.",true)}
+    if result.more {paragraph(mut p,"Exceeds label volume. Recheck strength, quantity and units.",false)}
+    if county_ready(s){
+        full(mut p,"Review in medication entry","guide:toMed",1)
+        paragraph(mut p,"Copies drug, route and indication only. Orders and administrations stay blank.",true)
+    }else{paragraph(mut p,"Enter a valid weight and basis to open a medication draft.",true)}
+    if !report.steps.is_empty(){
+        heading(mut p,"Calculation steps")
+        for step in report.steps{paragraph(mut p,step,true)}
+        for warning in report.warnings{paragraph(mut p,warning,true)}
+        paragraph(mut p,"Verify dilution, delivery and measuring precision separately.",true)
+    }
+}
+
+priv fn county_card(mut p:Page,s:Desk,d:Document) {
+    let x=s.guide.review
+    if x.index==0 || x.key!=county_key(s){
+        drug_fields(mut p,"Patient group",s.group,"group",["Unspecified","Adult","Pediatric"],
+            "Provider level",s.directory.provider,"guide:provider",guide_providers())
+        drug_weight(mut p,s)
+    }else{
+        let kg=if county_ready(s){"${s.c.weight} kg · ${s.fields[15]}"}else{"Weight unavailable"}
+        paragraph(mut p,"${s.group}   /   $kg   /   ${s.directory.provider}",true)
+        full(mut p,"Change regimen or inputs","guide:change",0)
+    }
+    if s.group!="Adult" && s.group!="Pediatric" {
+        paragraph(mut p,"Choose the encounter group to view regimens.",true)
+        return
+    }
+    paragraph(mut p,"SNHD · July 2026. Check scope, orders and prior doses. Single-dose review only.",true)
+    let rows=county_rows(s,d)
+    let chosen=x.key==county_key(s) && x.index>0 && x.index<=rows.len()
+    for linked in [true,false] {
+        for i in 0..rows.len(){
+            if chosen && x.index!=i+1 {continue}
+            let row=rows[i]
+            if row.matched!=linked{continue}
+            let ref=row.item
+            let e=ref.entry
+            let prefix=if linked {"Linked pathway · "}else{""}
+            paragraph(mut p,"$prefix${row.role}   /   ${e.label}",false)
+            if row.blocked.starts_with("Outside the selected level") {paragraph(mut p,row.blocked,true);continue}
+            if !e.manual && !e.supplemental && !ref.disabled && !ref.values.is_empty(){
+                let values:Vec<str>=[]
+                for n in ref.values {values.push(calc.format_number(n))}
+                let dose="${std.text.join(values,"–")} ${e.unit}"
+                paragraph(mut p,"$dose   ·   ${std.text.join(e.routes," / ")}",false)
+                paragraph(mut p,ref.formula,true)
+            }
+            if e.requires_order {paragraph(mut p,"Physician order required",false)}
+            if e.delivery!="" {paragraph(mut p,e.delivery,true)}
+            if e.note!="" {paragraph(mut p,e.note,true)}
+            if e.source!="" {paragraph(mut p,e.source,true)}
+            if row.blocked!="" {paragraph(mut p,row.blocked,true)}
+            else if chosen {
+                county_editor(mut p,s,d,row)
+                for page in e.pages{
+                    if page>=120 || (s.group=="Adult" && page<72) || (s.group=="Pediatric" && page>=72){
+                        source_button(mut p,"Open saved PDF   ·   p. $page","guide:pdf","$page")
+                    }
+                }
+            }
+            else {full(mut p,"Review regimen","guide:regimen:$i",1)}
+        }
+    }
+}
+
+priv fn county_event(mut s:Desk,r:Request,mut f:Frame){
+    if s.section!="Drug cards" || r.resource!="Drug cards" || !s.guide.tool.is_empty(){return}
+    let docs=std.json.decode<Vec<Document>>(r.payload) ?? return
+    if s.item==0 || s.item>docs.len(){return}
+    let d=docs[s.item-1]
+    let rows=county_rows(s,d)
+    let a=r.act
+    let v=r.value.trim()
+    if a=="guide:change" {s.guide.review=CountyDose{};f.reset=true;return}
+    let key=county_key(s)
+    if a.starts_with("guide:regimen:"){
+        let i=std.num.parse_u64(a[14..]) ?? return
+        if i>=rows.len() || !rows[i].blocked.is_empty(){return}
+        s.guide.review=CountyDose{key,index:i+1,unit:rows[i].item.entry.unit.clone()}
+        f.reset=true
+        return
+    }
+    let x=s.guide.review.clone()
+    if x.index==0 || x.key!=key || x.index>rows.len(){s.guide.review=CountyDose{};return}
+    let row=rows[x.index-1]
+    if row.blocked!=""{s.guide.review=CountyDose{};return}
+    let e=row.item.entry
+    if a=="guide:route" && (v=="" || e.routes.contains(v)) && v!=x.route{
+        s.guide.review=CountyDose{key,index:x.index,unit:e.unit.clone(),route:v.clone()}
+        return
+    }
+    if !e.routes.contains(x.route){return}
+    if a=="guide:ageOK" {s.guide.review.age=!x.age}
+    else if a=="guide:orderOK"{s.guide.review.order=!x.order}
+    else if a=="guide:ioOK"{s.guide.review.io=!x.io}
+    else if a=="guide:dose"{s.guide.review.dose=v.clone()}
+    else if a=="guide:ml"{s.guide.review.ml=v.clone()}
+    else if a=="guide:stock"{s.guide.review.stock=v.clone()}
+    else if a=="guide:stockUnit" && county_units(e.unit).contains(v) && v!=x.unit {
+        s.guide.review.unit=v.clone()
+        s.guide.review.stock=""
+        s.guide.review.ml=""
+    }else if a=="guide:toMed" {
+        let check=county_result(s,d,row)
+        if check.error!="" || !county_ready(s){f.notice="Review weight and regimen first.";return}
+        if has_med_draft(s) || (s.fields[32]!="" && s.fields[32]!=d.title) {
+            f.notice="Finish or discard the open medication draft first."
+            return
+        }
+        drug_clear(mut s)
+        s.fields[32]=d.title.clone()
+        s.fields[35]=x.route.clone()
+        s.fields[37]=e.label.clone()
+        med_bind(mut s,"County","${e.source} · ${x.route} · Reference only")
+        navigate(mut s,"Medication",mut f)
+        f.notice="Draft only. Check the route and indication."
+    }
+}

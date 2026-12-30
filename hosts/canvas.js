@@ -4,7 +4,7 @@
 const one = selector => document.querySelector(selector)
 const canvas = one('canvas'), ctx = canvas.getContext('2d')
 const promptBox = one('dialog'), choices = one('select'), input = one('textarea')
-const output = one('output'), file = one('input')
+const output = one('output'), file = one('input[type=file]')
 const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {fatal:true})
 const limit = 64 * 1024 * 1024
 const key = 'clinical-workstation-blood.session.v1'
@@ -54,9 +54,29 @@ function call(request) {
     throw Error('Unexpected response size.')
   } finally { e.blood_free(address, raw.length) }
 }
-function send(act = '', value = '', index = 0) {
+// Keep positions in memory for direct workspace switches on this device.
+// A changed form has different controls and must start at its own top.
+const positions=new Map()
+function readingPosition(next,act){
+  if(!frame || act==='import' || act==='confirm:new' || act.startsWith('confirm:restore:')){
+    positions.clear()
+    return 0
+  }
+  if(act==='guide:back')return guideScroll
+  if(width>=910 || frame.section===next.section || !(act==='switch'||act.startsWith('go:')))return 0
+  const key=page=>page.nodes.filter(n=>n.act && !fixed(n)).map(n=>n.act).join('|')
+  if(scrollY>90 && frame.section!=='Overview' && frame.section!=='Cases'){
+    const n=frame.nodes.find(n=>n.act && !fixed(n) && n.y*scale>=scrollY+64)
+    if(n)positions.set(frame.section,{key:key(frame),act:n.act,offset:n.y*scale-scrollY})
+  }else positions.delete(frame.section)
+  const prior=positions.get(next.section)
+  if(!prior || prior.key!==key(next))return 0
+  const n=next.nodes.find(n=>n.act===prior.act && !fixed(n))
+  return n?Math.max(0,n.y*scale-prior.offset):0
+}
+function send(act = '', value = '', index = 0, persist = true) {
   try {
-    if (act==='guide:open' || act.startsWith('agency:')) guideScroll=scrollY
+    if (act==='guide:open' || act==='guide:agency' || act.startsWith('guide:drug:') || act.startsWith('agency:')) guideScroll=scrollY
     const request = {state, act, value, index, now:Date.now(), width, resource, payload:packs[resource] || ''}
     let next = call(request)
     // A pack request consumes the action. Continue from the new state exactly once.
@@ -70,12 +90,13 @@ function send(act = '', value = '', index = 0) {
       next = detail
     }
     if (!next.state || !next.nodes || !next.height) throw Error('Incomplete response.')
-    if (state!==next.state && writable) persistSession(next.state)
+    if (persist && state!==next.state && writable) persistSession(next.state)
+    const position=next.reset ? readingPosition(next,act) : 0
     state = next.state
     resource = next.resource
     frame = next
     document.body.style.height = Math.ceil(frame.height * scale) + 'px'
-    if (frame.reset) scrollTo(0,act==='guide:back'?guideScroll:0)
+    if (frame.reset) scrollTo(0,position)
     focus = focus && !frame.reset ? frame.nodes.find(n => n.act === focus.act) : null
     hover = null
     paint()
@@ -84,7 +105,7 @@ function send(act = '', value = '', index = 0) {
   } catch (error) {
     if (!frame && state) {
       state = ''
-      temporary('Cannot open this saved session. Original preserved. Temporary demo.')
+      temporary('Cannot open this saved session. Original preserved. Temporary blank workspace.')
       send()
     } else failure(error)
   }
@@ -157,6 +178,7 @@ function plot({x,y,w,h,points,color}) {
 // Blood supplies all geometry. Fixed controls stay reachable during long
 // worksheet and reference views. Use exactly the same transform for hit tests.
 const paths = {
+  Note:'M5 4H15L19 8V21H5ZM14 4V9H19M8 13H16M8 17H14',
   Overview:'M3 10 12 3 21 10V21H15V14H9V21H3Z',
   Vitals:'M2 12H7L10 4 14 20 17 12H22',
   ECG:'M2 4H22V19H2ZM3 12H7L9 8 13 16 15 12H21',
@@ -175,7 +197,7 @@ const paths = {
   More:'M4 4H10V10H4ZM14 4H20V10H14ZM4 14H10V20H4ZM14 14H20V20H14Z'
 }
 const glyphs = Object.fromEntries(Object.entries(paths).map(([id,d]) => [id,new Path2D(d)]))
-function icon(id,x,y,size,color) {
+function icon(id,x,y,size,color,ctx=canvas.getContext("2d")) {
   if (!glyphs[id]) return
   ctx.save()
   ctx.translate(x,y)
@@ -259,7 +281,24 @@ function paint() {
     }
     if (k === 'button') {
       shape(x,y,w,h,9,fill)
-      label(text,x+6,y+h/2,w-12,size,color,weight,true)
+      if(glyphs[sub] && w>=148) {
+        const side=w<176?12:15
+        icon(sub,x+side,y+h/2-10,20,dark||sub==='Resuscitation'?color:'#07685D')
+        label(text,x+side+30,y+h/2,w-side-35,w<172?14:size,color,weight)
+      } else {
+        const caption = n.act==='palette' && jumpReady()?'Jump':text
+        ctx.font=weight+' '+size+'px system-ui, sans-serif'
+        if(ctx.measureText(caption).width>w-12 && !caption.includes('\n')){
+          const words=caption.split(' ')
+          const first=[]
+          ctx.font=weight+' 13px system-ui, sans-serif'
+          while(words.length>1 && ctx.measureText([...first,words[0]].join(' ')).width<=w-10) first.push(words.shift())
+          if (first.length) {
+            label(first.join(' '),x+5,y+h/2-8,w-10,13,color,weight,true)
+            label(words.join(' '),x+5,y+h/2+8,w-10,13,color,weight,true)
+          }else label(caption,x+5,y+h/2,w-10,13,color,weight,true)
+        }else label(caption,x+6,y+h/2,w-12,size,color,weight,true)
+      }
     }
     if (k === 'nav') {
       shape(x,y,w,h,7,fill)
@@ -289,9 +328,15 @@ function paint() {
     }
     if (k === 'field') {
       shape(x,y,w,h,9,fill,night?'#456071':'#D5E0E6')
-      label(sub,x+12,y+17,w-20,13,muted,600)
-      label(text || '—',x+12,y+42,w-(n.opts.length ? 39 : 24),16,color)
-      if (n.opts.length) chevron(x+w-19,y+42,true)
+      if(h>=80) {
+        ctx.font='600 13px system-ui, sans-serif'
+        const words=sub.split(' '), first=[]
+        while(words.length && ctx.measureText([...first,words[0]].join(' ')).width<=w-24)first.push(words.shift())
+        label(first.join(' '),x+12,y+17,w-24,13,muted,600)
+        label(words.join(' '),x+12,y+34,w-24,13,muted,600)
+      }else label(sub,x+12,y+17,w-20,13,muted,600)
+      label(text || '—',x+12,y+h-20,w-(n.opts.length ? 39 : 24),16,color)
+      if (n.opts.length) chevron(x+w-19,y+h-20,true)
     }
     if (k === 'plot') plot(n)
     if (k === 'series') {
@@ -312,7 +357,11 @@ function schedule() {
   redraw=true
   requestAnimationFrame(() => { redraw=false; paint() })
 }
+// Re-anchor the visible field or section when the screen rotates.
 function resize() {
+  const above=scrollY/scale+68
+  const anchor=frame && scrollY>80 && frame.nodes.find(n=>n.y>=above && !fixed(n) && (n.act || n.k==='text'))
+  const offset=anchor ? anchor.y*scale-scrollY : 0
   const pixels = Math.min(1440, document.documentElement.clientWidth)
   const old = width
   width = Math.max(360,pixels)
@@ -323,7 +372,13 @@ function resize() {
   canvas.height = Math.ceil(innerHeight*dpr)
   canvas.style.width = pixels + 'px'
   canvas.style.height = innerHeight + 'px'
-  if (old !== width || !frame) send()
+  if (old !== width || !frame) {
+    send()
+    if (anchor) {
+      const target=frame.nodes.find(n=>n.k===anchor.k && n.act===anchor.act && (n.act || n.text===anchor.text))
+      if(target)scrollTo(0, Math.max(0,target.y*scale-offset))
+    }
+  }
   else { document.body.style.height = Math.ceil(frame.height*scale) + 'px'; paint() }
 }
 function hit(event) {
@@ -353,23 +408,60 @@ function save(name,text) {
   setTimeout(() => URL.revokeObjectURL(link.href),60000)
 }
 const menu=one('#menu'), apply=one('#apply'), nextField=one('#next'), cancel=one('#cancel')
-const numeric=/^(age|weight|guide:(volume|minutes|glucose)|v:([0-7]|11|12|13|19)|f:(6|9|1[6-9]|20|21|45|46))$/
+const numeric=/^(age|weight|guide:(volume|minutes|glucose|stock|dose|ml)|v:([0-7]|11|12|13|19)|f:(6|9|1[6-9]|20|21|45|46))$/
+// Use existing visible section titles, never execute a record action on a jump.
+function jumpReady(){return width<910 && scrollY>95 && frame?.height>height+120}
+function jumpMenu() {
+  popup(frame.section)
+  const jump=y=>()=>{device.close();scrollTo(0,Math.max(0,y*scale-70))}
+  option('↑  Top',jump(0))
+  const named=new Set()
+  for (const n of frame.nodes) {
+    if(n.y<121 || fixed(n))continue
+    const section=n.k==='text' && n.size>=17
+    const target=n.k==='button' && /^(saveVitals|confirm:case:save|care:save|recordScore|exam:save|drug:review|sheet:done|log|hand:record|rapid:save|sheet:complete)$/.test(n.act)
+    if((section||target) && !named.has(n.text) && named.size<30){
+      named.add(n.text)
+      option(n.text,jump(n.y))
+    }
+  }
+  option('↓  Bottom',jump(frame.height))
+  option('Field guide',()=>{device.close();send('guide:open')})
+  option('Switch appearance',()=>{device.close();send('palette')})
+}
+const filter=one('#filter'), clock=one('#clock'), stamp=one('#stamp')
+one('#now').onclick=()=>{stamp.value=new Date().toISOString().slice(0,19)}
+one('#eraseTime').onclick=()=>{stamp.value=''}
+function enteredValue(){return clock.hidden ? input.value : stamp.value.replace('T',' ')}
+filter.oninput=()=>{
+  const term=filter.value.trim().toLowerCase()
+  for(const b of menu.children)b.hidden=!b.textContent.toLowerCase().includes(term)
+}
 function activate(n) {
   if (!n) return
   const {act,sub,text,opts}=n
+  if (act==='palette' && jumpReady()) {jumpMenu();return}
   if (handleDevice(n)) return
   if (act.startsWith('confirm:') || act==='import') {
-    const clears = ['confirm:demo','confirm:new','import'].includes(act) || act.startsWith('confirm:restore:')
+    const clears = ['confirm:new','import'].includes(act) || act.startsWith('confirm:restore:')
     const warning = clears ? '\nRecorded entries and local drafts will be archived.' : ''
     if (!confirm('Proceed with “'+text+'”?'+warning)) return
   }
   if (act==='import') { file.value=''; file.click(); return }
   if (n.k !== 'field' && !opts.length) { send(act); return }
   editing=n
-  const quick=opts.length>0 && (opts.length<=20 || act==='switch')
+  const quick=opts.length>0 && (opts.length<=20 || act==='switch' || (width<910 && opts.length<=200))
+  filter.hidden = !quick || opts.length<=16
+  filter.value=''
   one('#label').textContent = act==='switch'?'Workspaces':sub
   choices.hidden = !opts.length || quick
-  input.hidden = !!opts.length
+  // Preserve partially entered or invalid imported text for manual correction.
+  clock.hidden=true
+  if(width<910 && !opts.length && n.input_kind==='datetime-local'){
+    stamp.value=text.replace(' ','T')
+    clock.hidden=stamp.type!=='datetime-local' || (!!text && !stamp.value)
+  }
+  input.hidden = !!opts.length || !clock.hidden
   menu.hidden = !quick
   menu.replaceChildren()
   apply.hidden = quick
@@ -377,8 +469,11 @@ function activate(n) {
   choices.replaceChildren(...opts.map((o,i) => new Option(o || '—',String(i))))
   choices.selectedIndex = Math.max(0,opts.indexOf(text))
   input.value = text
-  input.inputMode = numeric.test(act)?'decimal':'text'
-  input.rows = numeric.test(act)?1:act==='hand:wording'?10:3
+  const digits=n.input_kind==='number' || numeric.test(act)
+  input.inputMode = digits?'decimal':'text'
+  input.rows = digits?1:act==='hand:wording'?10:n.input_kind==='textarea'?5:3
+  input.enterKeyHint=digits && !nextField.hidden?'next':digits?'done':'enter'
+  input.placeholder=n.input_kind==='datetime-local'?'YYYY-MM-DD HH:MM · UTC':''
   promptBox.classList.toggle('quick',quick)
   menu.className = act==='switch'?'workspaces':opts.every(o=>o.length<=15)?'short':''
   if (quick) opts.forEach((option,i)=>{
@@ -386,13 +481,27 @@ function activate(n) {
     b.type='button'
     b.textContent=option||'Clear'
     b.classList.toggle('picked',option===(act==='switch'?frame.section:text))
+    if (act==='switch'){
+      const symbol=document.createElement('canvas')
+      symbol.width=symbol.height=40
+      symbol.style.width=symbol.style.height='20px'
+      symbol.setAttribute('aria-hidden','true')
+      const picked=b.classList.contains('picked')
+      const night=document.documentElement.classList.contains('night')
+      icon(option,0,0,40,night?(picked?'#123b33':'#9ff1d8'):(picked?'white':'#07685d'),symbol.getContext('2d'))
+      const word=document.createElement('span')
+      word.className='word'
+      word.textContent=option
+      b.replaceChildren(symbol,word)
+    }
     b.onclick=()=>{promptBox.close();send(act,option,i)}
     menu.append(b)
   })
   setVoice(n)
-  promptBox.showModal()
-  if (quick) (menu.querySelector('.picked')||menu.firstChild).focus()
+  if (!promptBox.open)promptBox.showModal()
+  if (quick) {menu.scrollTop=0;(menu.querySelector('.picked')||menu.firstChild).focus({preventScroll:true})}
   else if (opts.length) choices.focus()
+  else if(!clock.hidden)stamp.focus()
   else {input.focus(); input.select()}
 }
 // Explicit, on-device speech input for narrative drafts. No fallback to
@@ -413,7 +522,7 @@ function endSpeech() {
 function setVoice(n) {
   endSpeech()
   voice.hidden = !/^(history|complaint|allergies|medications|f:(3|5)|hand:wording|care:value:.*|exam:notes|v:17)$/.test(n.act)
-                  || !!n.opts.length || numeric.test(n.act)
+                  || !!n.opts.length || numeric.test(n.act) || !clock.hidden
   if (voice.hidden) return
   speech.hidden = !Speech || !('processLocally' in Speech.prototype)
   voiceHint.textContent = speech.hidden ? fallbackHint : 'On-device only. Review before applying.'
@@ -467,7 +576,8 @@ addEventListener('pagehide', endSpeech)
 document.addEventListener('visibilitychange', () => { if (document.hidden) endSpeech() })
 
 function following(n) {
-  const at=frame.nodes.indexOf(n)
+  const at=frame.nodes.findIndex(v=>v.act===n.act)
+  if(at<0 || n.act==='query')return
   return frame.nodes.slice(at+1).find(v=>v.k==='field' && !v.opts.length && v.act!=='query')
 }
 cancel.onclick = () => promptBox.close()
@@ -478,26 +588,26 @@ promptBox.addEventListener('click',e=>{
 })
 nextField.onclick = () => {
   const dest=following(editing)?.act
-  promptBox.close()
-  send(editing.act,input.value)
-  if (frame.notice || !dest) return
+  send(editing.act,enteredValue())
+  if (frame.notice || !dest) {promptBox.close();return}
   const next=frame.nodes.find(n=>n.act===dest)
   if (next) {
     scrollTo(0,Math.max(0,next.y*scale-130))
     activate(next)
-  }
+  }else promptBox.close()
 }
 one('form').onsubmit = event => {
   event.preventDefault()
   const n=editing, i=choices.selectedIndex
   promptBox.close()
   if (n.opts.length) send(n.act, n.opts[i],i)
-  else send(n.act,input.value)
+  else send(n.act,enteredValue())
 }
 input.onkeydown = e => {
-  if (e.key==='Enter' && !e.shiftKey && !e.isComposing && (input.rows===1 || editing.act!=='hand:wording')) {
+  if (e.key==='Enter' && !e.shiftKey && !e.isComposing && editing.input_kind!=='textarea' && editing.act!=='hand:wording') {
     e.preventDefault()
-    one('form').requestSubmit()
+    if(width<910 && input.enterKeyHint==='next') nextField.click()
+    else one('form').requestSubmit()
   }
 }
 file.onchange = async () => {
@@ -540,6 +650,11 @@ async function start(wasm, assets) {
   output.textContent=''
   try { await restoreSession() }
   catch { state=''; temporary('Previous storage unavailable. Existing save left untouched.') }
+  if(!state && matchMedia('(prefers-color-scheme: dark)').matches){
+    const first=call({state:'',act:'palette',value:'',index:0,now:Date.now(),width:390,resource:'',payload:''})
+    state=first.state
+    if(writable)persistSession(state)
+  }
   resize()
   if (frame && frame.section!=='Library' && ['#snhd','#agency'].includes(location.hash)) {
     send(location.hash==='#agency'?'guide:agency':'guide:open')
@@ -547,5 +662,6 @@ async function start(wasm, assets) {
   addEventListener('resize',resize)
   addEventListener('scroll',() => {hover=null; schedule()}, {passive:true})
   addEventListener('afterprint',() => {one('pre').textContent=''})
+  registerNavigation()
   setInterval(tick,1000)
 }

@@ -6,6 +6,8 @@ pub struct V59Drafts {
     pub vit: Vitals = Vitals {}
     pub handoff: str = ""
     pub narrative: str = ""
+    pub work:Vec<V59Work> = []
+    pub priors:Vec<str>=[]
 }
 
 pub fn v59_drafts(c: Chart) -> V59Drafts {
@@ -24,5 +26,16 @@ pub fn v59_drafts(c: Chart) -> V59Drafts {
     }
     if state.get("handoffDraft") is .Some(h) { result.handoff = h.as_str() ?? "" }
     if state.get("narrativeDraft") is .Some(n) { result.narrative = n.as_str() ?? "" }
+    if state.get("differentialUi") is .Some(ui){
+        if ui.get("priors") is .Some(priors){
+            // Confirmation belongs to a particular revision. It must be
+            // checked again after any migration, even with the same prior.
+            for key in ["race-lvo","bnp-heart-failure"]{
+                let value=item(priors,key)
+                result.priors.push(if value.len()<=32{value}else{""})
+            }
+        }
+    }
+    result.work=v59_work(state,c)
     result
 }

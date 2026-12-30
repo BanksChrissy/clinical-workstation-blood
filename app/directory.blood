@@ -1,12 +1,15 @@
 namespace station
 
 // Local equirectangular plot of the Clark County v59 directory. Longitude
-// is scaled by cos(36.15 degrees). No routing, device location or network.
+// is scaled by cos(36.15 degrees). Optional position stays local. No routing or tiles.
 @derive(std.Json)
 priv struct Directory {
     area:str="Las Vegas area"
     category:str="All sites"
     selected:u64=0
+    zoom:u64=1
+    east:f64=0.0
+    north:f64=0.0
     specialty:str="All specialties"
     provider:str="All levels"
 }
@@ -104,7 +107,36 @@ priv fn directory_event(mut s:Desk,r:Request,mut f:Frame) {
         s.guide.tool=""
         return
     }
-    if s.screen!="Library" || s.section!="Facilities" || s.item>0 {return}
+    if s.screen!="Library" || s.section!="Facilities" {return}
+    if r.act=="dir:clear" {s.guide.latitude="";s.guide.longitude="";s.guide.manual=false;s.offset=0;return}
+    if s.item>0 {return}
+    if r.act.starts_with("dir:map:") {
+        let z=std.num.clamp(s.directory.zoom,1,32)
+        let step=0.33/z.to_f64()
+        match r.act {
+            "dir:map:focus"=>{
+                let docs=std.json.decode<Vec<Document>>(r.payload) ?? return
+                let id=s.directory.selected
+                if id==0 || id>docs.len(){return}
+                let d=docs[id-1]
+                if d.lat==0.0 || d.lng==0.0{return}
+                let bounds=map_bounds(s.directory.area)
+                s.directory.east=(d.lng-bounds.0)/bounds.2
+                s.directory.north=(d.lat-bounds.1)/bounds.3
+                s.directory.zoom=std.num.min(32,z*2)
+            },
+            "dir:map:+"=>s.directory.zoom=std.num.min(32,z*2),
+            "dir:map:-"=>s.directory.zoom=std.num.max(1,z/2),
+            "dir:map:N"=>s.directory.north=std.num.min(3.0,s.directory.north+step),
+            "dir:map:S"=>s.directory.north=std.num.max(-3.0,s.directory.north-step),
+            "dir:map:E"=>s.directory.east=std.num.min(3.0,s.directory.east+step),
+            "dir:map:W"=>s.directory.east=std.num.max(-3.0,s.directory.east-step),
+            "dir:map:fit"=>{s.directory.zoom=1;s.directory.east=0.0;s.directory.north=0.0;s.directory.area="All locations"},
+            _=>()
+        }
+        s.directory.selected=0
+        return
+    }
     if r.act=="dir:coordinates" {
         let values=r.value.split(",")
         if values.len()!=2 || coordinate(values[0],90.0).is_none() || coordinate(values[1],180.0).is_none() {
@@ -118,12 +150,14 @@ priv fn directory_event(mut s:Desk,r:Request,mut f:Frame) {
         s.guide.manual=true
         f.notice="Enter coordinates to sort by distance."
     }else if r.act=="dir:manual" {s.guide.manual=true}
-    else if r.act=="dir:clear" {s.guide.latitude="";s.guide.longitude="";s.guide.manual=false}
     else if r.act=="dir:lat" {s.guide.latitude=r.value.trim()}
     else if r.act=="dir:lng" {s.guide.longitude=r.value.trim()}
     else if r.act=="dir:area" {
         if r.value=="Las Vegas area" || r.value=="All locations" || r.value=="List only" {
             s.directory.area=r.value.clone()
+            s.directory.zoom=1
+            s.directory.east=0.0
+            s.directory.north=0.0
         }
     }else if r.act=="dir:type" {
         if r.value=="All sites" || r.value=="Hospitals" || r.value=="Alternates" {
@@ -146,7 +180,7 @@ priv fn directory_pin(mut pins:Vec<SitePin>,x:u64,y:u64,id:u64,hospital:bool) {
     for i in 0..pins.len() {
         let a=pins[i].x
         let b=pins[i].y
-        if std.num.max(a,x)-std.num.min(a,x)<30 && std.num.max(b,y)-std.num.min(b,y)<30 {
+        if std.num.max(a,x)-std.num.min(a,x)<44 && std.num.max(b,y)-std.num.min(b,y)<44 {
             pins[i].members.push(id)
             pins[i].color="#6355A0"
             return
@@ -158,6 +192,10 @@ priv fn directory_pin(mut pins:Vec<SitePin>,x:u64,y:u64,id:u64,hospital:bool) {
 priv fn directory_legend(mut p:Page,x:u64,y:u64,label:str,color:str) {
     p.f.nodes.push(Node{k:"dot",x,y:y+5,w:11,h:11,fill:color.clone()})
     text(mut p,x+16,y,88,22,label,12,600,"#4D6577")
+}
+
+priv fn map_bounds(area:str)->(f64,f64,f64,f64) {
+    if area=="All locations" {(-114.72,36.375,1.28,0.95)}else{(-115.08,36.13,0.52,0.42)}
 }
 
 priv fn directory(mut p:Page,s:Desk,docs:Vec<Document>) {
@@ -177,10 +215,16 @@ priv fn directory(mut p:Page,s:Desk,docs:Vec<Document>) {
     let w=if compact {width}else{width*56/100}
     let h=std.num.min(w,390)
     let world=view.area=="All locations"
-    let west=if world {-115.36}else{-115.34}
-    let east=if world {-114.08}else{-114.82}
-    let north=if world {36.85}else{36.34}
-    let south=if world {35.90}else{35.92}
+    let zoom=std.num.clamp(view.zoom,1,32)
+    let bounds=map_bounds(view.area)
+    let dx=bounds.2
+    let dy=bounds.3
+    let cx=bounds.0+std.num.clamp(view.east,-3.0,3.0)*dx
+    let center=bounds.1+std.num.clamp(view.north,-3.0,3.0)*dy
+    let west=cx-dx/(2.0*zoom.to_f64())
+    let east=cx+dx/(2.0*zoom.to_f64())
+    let north=center+dy/(2.0*zoom.to_f64())
+    let south=center-dy/(2.0*zoom.to_f64())
     let scale=std.num.min((w-56).to_f64()/((east-west)*0.8075),(h-66).to_f64()/(north-south))
     let x0=left.to_f64()+(w.to_f64()-(east-west)*0.8075*scale)/2.0
     let y0=top.to_f64()+(h.to_f64()-(north-south)*scale)/2.0
@@ -189,7 +233,7 @@ priv fn directory(mut p:Page,s:Desk,docs:Vec<Document>) {
         box(mut p,left+i*w/6,top+8,1,h-16,"#DFE9ED",0)
         box(mut p,left+8,top+i*h/6,w-16,1,"#DFE9ED",0)
     }
-    text(mut p,left+12,top+5,w-65,20,"Clark County  /  NV",12,600,"#4D6577")
+    text(mut p,left+12,top+5,w-65,20,"Clark County  /  NV    ·    ${zoom}×",12,600,"#4D6577")
     text(mut p,left+w-48,top+5,44,20,"N  ↑",13,700,"#173648")
     let pins:Vec<SitePin>=[]
     let plotted:u64=0
@@ -217,7 +261,9 @@ priv fn directory(mut p:Page,s:Desk,docs:Vec<Document>) {
         let x=pin.x
         let cy=pin.y
         let act=if active {"dir:pin:0"}else{"dir:pin:$id"}
-        let size:u64=if count>1 {26}else{18}
+        let size:u64=if count>1 {30}else{24}
+        // Keep a 44 px touch target while preserving the actual plotted point.
+        p.f.nodes.push(Node{k:"box",x:x-22,y:cy-22,w:44,h:44,size:20,fill:"#DFE9ED",act:act.clone()})
         if active {p.f.nodes.push(Node{k:"dot",x:x-15,y:cy-15,w:30,h:30,fill:"#E99235"})}
         p.f.nodes.push(Node{k:"dot",x:x-size/2,y:cy-size/2,w:size,h:size,fill:pin.color.clone(),act:act.clone()})
         let label=if count>1 {"$count"}else{""}
@@ -225,27 +271,49 @@ priv fn directory(mut p:Page,s:Desk,docs:Vec<Document>) {
         p.f.nodes.push(Node{k:"text",x:x-offset,y:cy-13,w:offset+14,h:26,text:label,
             size:12,weight:700,color:"#FFFFFF"})
     }
-    let bar:u64=if world {20}else{5}
-    let length=(bar.to_f64()*scale/111.2).to_u64()
+    let located=false
+    if guide_position(s.guide) is .Some(pos) {
+        if pos.0<=north && pos.0>=south && pos.1>=west && pos.1<=east {
+            let gx=(x0+(pos.1-west)*0.8075*scale).to_u64()
+            let gy=(y0+(north-pos.0)*scale).to_u64()
+            p.f.nodes.push(Node{k:"dot",x:gx-8,y:gy-8,w:16,h:16,fill:"#FFFFFF"})
+            p.f.nodes.push(Node{k:"dot",x:gx-6,y:gy-6,w:12,h:12,fill:"#E24458"})
+            located=true
+        }
+    }
+    let bar=if world {10.0/zoom.to_f64()}else{5.0/zoom.to_f64()}
+    let length=(bar*scale/69.093).to_u64()
     box(mut p,left+12,top+h-16,length,3,"#657886",0)
-    text(mut p,left+length+20,top+h-26,90,20,"≈ $bar km",12,600,"#4D6577")
+    text(mut p,left+length+20,top+h-26,90,20,"≈ ${calc.format_number(bar)} mi",12,600,"#4D6577")
     p.y=top+h+4
     directory_legend(mut p,left+2,p.y,"Hospital","#006F92")
     directory_legend(mut p,left+w/3,p.y,"Alternate","#067767")
     directory_legend(mut p,left+2*w/3,p.y,"Cluster","#6355A0")
     p.y+=34
+    if guide_position(s.guide).is_some(){
+        directory_legend(mut p,left+2,p.y,if located{"Position"}else{"Off map"},"#E24458")
+        p.y+=29
+    }
+    let labels:Vec<str>=["−","+","←","↑","↓","→","Fit"]
+    let shifts:Vec<str>=["-","+","W","N","S","E","fit"]
+    let unit=(w-18)/7
+    for i in 0..labels.len(){
+        button(mut p,left+i*(unit+3),p.y,unit,labels[i],"dir:map:${shifts[i]}",0)
+    }
+    p.y+=52
     let bottom=p.y
     if !compact {p.x=left+w+20;p.w=width-w-20;p.y=top}
     heading(mut p,"$plotted on map")
     if selected.is_empty() {
         paragraph(mut p,"Select a marker to view facilities. Numbers group nearby sites.",false)
     }else{
+        if zoom<32 {full(mut p,"Zoom to marker","dir:map:focus",0)}
         for id in selected {
             let d=docs[id-1]
             row(mut p,d.title,distance_caption(s.guide,d),"doc:$id")
         }
     }
-    if outside>0 {paragraph(mut p,"$outside outside this view. Choose All locations to include them.",true)}
+    if outside>0 {paragraph(mut p,"$outside outside this view. Tap Fit to include them.",true)}
     if missing>0 {paragraph(mut p,"$missing without coordinates remain in the list.",true)}
     paragraph(mut p,"Directory snapshot only. Verify availability, diversion and eligibility through official channels.",true)
     paragraph(mut p,"Approximate locations · © OpenStreetMap contributors, GeoNames and other directory sources. See site details.",true)
