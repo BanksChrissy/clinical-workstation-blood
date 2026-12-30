@@ -4,6 +4,7 @@ namespace station
 @derive(std.Json)
 priv struct ScoreForm {
     schema:str="score-v1"
+    mode:str=""
     tool:u64=0
     values:Vec<str>=[]
     picks:str=""
@@ -166,6 +167,7 @@ priv fn assessment_event(mut s:Desk,r:Request,mut f:Frame){
         if !value.is_empty(){parts.push("${labels[i]} · $value")}
     }
     let detail=std.text.join(parts,"\n")
+    d.mode=s.group.clone()
     let data=std.json.encode(d)
     if data.len()>131072 || detail.len()>65536 {f.notice="Shorten the assessment text.";return}
     if d.target>0{

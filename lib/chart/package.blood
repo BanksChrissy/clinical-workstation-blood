@@ -1,1 +1,4 @@
-Package { name: "chart" }
+Package {
+    name: "chart"
+    deps: [Dep { name: "calc" }]
+}

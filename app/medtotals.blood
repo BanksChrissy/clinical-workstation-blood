@@ -1,0 +1,63 @@
+namespace station
+
+// Sum only effective, completed boluses. The key includes the formulation
+// and route, so neither concentrations nor drug aliases are implicitly merged.
+priv struct BolusGroup {
+    label:str
+    unit:str
+    doses:Vec<str>=[]
+    refs:Vec<str>=[]
+}
+
+priv fn bolus_totals(c:chart.Chart,filter:str,context:str)->str {
+    let index=Map.new<str,u64>()
+    let groups:Vec<BolusGroup>=[]
+    let excluded:u64=0
+    let unstructured:u64=0
+    for e in chart.effective(c){
+        if e.kind!="Medication"{continue}
+        if !has_med(e){unstructured+=1;continue}
+        let m=std.json.decode<MedRecord>(e.structured) ?? continue
+        let name=med_name(m)
+        if filter!="" && (med_identity(name)!=filter || m.context!=context){continue}
+        if m.status!="Administered" || m.delivery!="Bolus"{continue}
+        if e.pending || name=="" || name=="Unknown" || name=="Not entered" ||
+           m.context.trim()=="" || m.context=="Unknown" || m.context=="Not entered" ||
+           !med_decimal(m.dose,false) || m.unit.contains("/") || !calc.log_units().contains(m.unit) ||
+           !calc.routes().contains(m.route) || med_more_error(m.more)!="" {
+            excluded+=1
+            continue
+        }
+        let parts:Vec<str>=[m.drug.clone(),name.clone(),m.context.clone(),m.route.clone(),m.unit.clone(),
+            m.mode.clone(),m.more.concentration.clone(),m.more.strength.clone()]
+        let key=std.json.encode(parts)
+        let slot=index.get_cloned(key) ?? groups.len()
+        if slot==groups.len(){
+            let label="$name · ${m.context} · ${m.mode} · ${m.route}"
+            if !m.more.concentration.is_empty() || !m.more.strength.is_empty(){
+                label.push(" · ${m.more.concentration} ${m.more.strength}")
+            }
+            if m.drug=="Other"{label.push(" · custom")}
+            index.insert(move key,slot)
+            groups.push(BolusGroup{label:move label,unit:m.unit.clone()})
+        }
+        groups[slot].doses.push(m.dose.clone())
+        groups[slot].refs.push("#${e.id}")
+    }
+    let lines:Vec<str>=[]
+    for group in groups {
+        let ids=std.text.join(group.refs,", ")
+        let count=if group.doses.len()==1{"1 bolus entry"}else{"${group.doses.len()} bolus entries"}
+        lines.push("${group.label} · $count ($ids) · ${med_sum(group.doses)} ${group.unit}")
+    }
+    if excluded==1 {lines.push("1 incomplete bolus entry excluded from totals.")}
+    else if excluded>1 {lines.push("$excluded incomplete bolus entries excluded from totals.")}
+    if filter=="" && unstructured>0 {lines.push("Excluded medication records without structured Blood fields · $unstructured")}
+    if !lines.is_empty(){lines.push("Saved Blood records only. Drafts, orders, preparations and infusions are excluded.")}
+    std.text.join(lines,"\n")
+}
+
+priv fn med_totals_report(c:chart.Chart)->str {
+    let body=bolus_totals(c,"","")
+    if body=="" {""}else{"RECORDED BOLUS TOTALS\n$body"}
+}

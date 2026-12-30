@@ -25,7 +25,7 @@ priv fn patient(mut p:Page,s:Desk) {
 priv fn vitals(mut p:Page,s:Desk) {
     let labels:Vec<str>=["Heart rate · bpm","Systolic · mmHg","Diastolic · mmHg","SpO₂ · %","Respirations / min",
         "EtCO₂ · mmHg","Temperature · °C","Pain · 0–10","Glucose","Glucose units","Oxygen device",
-        "Flow · L/min","MAP · mmHg","Refill · seconds","GCS · Eye","GCS · Verbal","GCS · Motor","Notes"]
+        "Flow · L/min","MAP · mmHg","Refill · seconds","GCS · Eye","GCS · Verbal","GCS · Motor","Notes","RASS","NIHSS","RACE"]
     let vals=vital_values(s.vit)
     let n:u64=if p.w>=560 {3}else{2}
     let w=(p.w+10)/n-10
@@ -46,7 +46,9 @@ priv fn vitals(mut p:Page,s:Desk) {
         }
         let choices:Vec<str>=match i {
             9=>["","mg/dL","mmol/L"],14=>["","1","2","3","4","NT"],15=>["","1","2","3","4","5","NT"],
-            16=>["","1","2","3","4","5","6","NT"],_=>[]
+            16=>["","1","2","3","4","5","6","NT"],
+            18=>["","-5","-4","-3","-2","-1","0","+1","+2","+3","+4","NT"],
+            20=>["","0","1","2","3","4","5","6","7","8","9"],_=>[]
         }
         let y=p.y
         field_at(mut p,x+(i%n)*(w+10),y,w,labels[i],vals[i],"v:$i",choices)
@@ -101,7 +103,8 @@ priv fn metrics(mut p:Page, events:Vec<chart.Event>) {
         for j in 0..points.len() {
             points[j]=if hi>lo {(points[j]-lo)/(hi-lo)}else{0.5}
         }
-        box(mut p,x,y,w,118,"#FFFFFF",12)
+        let ids:Vec<u64>=[1,2,3,5]
+        p.f.nodes.push(Node{k:"box",x,y,w,h:118,fill:"#FFFFFF",size:12,text:names[i].clone(),act:"trend:card:${ids[i]}"})
         text(mut p,x+13,y+7,w-18,20,names[i],13,600,"#495F70")
         text(mut p,x+12,y+26,w-16,32,t,if w<185{24}else{28},750,colors[i])
         text(mut p,x+13,y+57,w-17,17,units[i],12,500,"#4D6577")
@@ -151,10 +154,15 @@ priv fn overview(mut p:Page,s:Desk) {
     heading(mut p,"Quick entry")
     let tabs:Vec<str>=["Add vitals","Add note","Workup","ECG","Medication","Treatment","Field guide","Resus"]
     let acts:Vec<str>=["go:Vitals","note","go:Workup","go:ECG","go:Medication","go:Treatment","guide:open","go:Resuscitation"]
+    // Keep the mobile dock actions out of the quick grid.
+    if p.width<910 {
+        tabs=["Add note","Resus","Workup","ECG","Field guide","Treatment"]
+        acts=["note","go:Resuscitation","go:Workup","go:ECG","guide:open","go:Treatment"]
+    }
     let bw=(quick-10)/2
     for i in 0..tabs.len() {
         let cy=p.y
-        let style:u64=if i==7{3}else if i==0{1}else if i==1{2}else{0}
+        let style:u64=if acts[i]=="go:Resuscitation"{3}else if i==0{1}else if i==1{2}else{0}
         button(mut p,x+(bw+10)*(i%2),cy,bw,tabs[i],acts[i],style)
         if i%2==1 {p.y+=53}
     }
@@ -184,6 +192,7 @@ priv fn timeline(mut p:Page,s:Desk) {
         if chart.lookup(s.c,s.edit) is .Some(e) {
             heading(mut p,"Event #${e.id}   /   ${chart.clock_utc(e.t)} UTC")
             if is_assessment(e) {full(mut p,"Edit assessment","assess:edit",1)}
+            else if is_rapid(e){full(mut p,"Edit rapid details","rapid:edit",1)}
             else if is_care(e) {full(mut p,"Edit record","care:edit",1)}
             else if sheet_record(e) { full(mut p,"Edit worksheet","sheet:reopen",1) }
             else if has_med(e) {med_timeline(mut p,e)}
@@ -196,9 +205,13 @@ priv fn timeline(mut p:Page,s:Desk) {
             paragraph(mut p,"${e.label}\n${e.detail}",false)
             full(mut p,"Reassess with linked vitals","reassess",0)
             if e.link>0 {full(mut p,"View source #${e.link}","open:${e.link}",0)}
+            let y=p.y
+            p.f.nodes.push(Node{k:"button",x:p.x,y,w:p.w,h:44,text:"Set exact date and time  ·  UTC",sub:"${e.t}",
+                act:"retimeUTC",size:14,weight:650,fill:"#DFE9ED",color:"#1A4258"})
+            p.y+=54
             field(mut p,"Minutes before current time",s.fields[6],"f:6",[])
             full(mut p,"Apply corrected time","retime",0)
-            if e.pending && !is_care(e) && !is_assessment(e) && !sheet_record(e) && !has_med(e) { full(mut p,"Mark reviewed","resolve",1) }
+            if e.pending && !is_rapid(e) && !is_care(e) && !is_assessment(e) && !sheet_record(e) && !has_med(e) { full(mut p,"Mark reviewed","resolve",1) }
             full(mut p,"Void event","confirm:void",3)
             full(mut p,"Close event","closeEdit",2)
             heading(mut p,"Revision history")
@@ -222,7 +235,7 @@ priv fn timeline(mut p:Page,s:Desk) {
     heading(mut p,"Event history  /  UTC")
     field(mut p,"Show",s.fields[31],"f:31",["All events","Pending","Vitals","ECG","Assessment","Medication",
         "Calculation","Resuscitation","Procedure","Treatment worksheet","Operations worksheet","Differential",
-        "Reference","Diagnostic","Physical assessment","Primary survey","Diagnostic assessment","Mental status examination","Handoff summary","Reassessment","Transport","Communication","Note"])
+        "Reference","Diagnostic","Physical assessment","Primary survey","Diagnostic assessment","Mental status examination","Handoff summary","Clinical problem","Management plan","Disposition","Patient history","Narrative","Reassessment","Transport","Communication","Note"])
     field(mut p,"Search timeline",s.query,"query",[])
     let seen:u64=0
     for i in 0..events.len() {

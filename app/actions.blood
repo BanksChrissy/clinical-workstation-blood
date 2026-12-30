@@ -82,6 +82,11 @@ priv fn write_entry(mut s:Desk,r:Request,mut f:Frame) {
         else if a=="amend"{changed=chart.amend(mut s.c,s.edit,now,s.fields[4],s.fields[5])}
         else if a=="resolve"{changed=chart.resolve(mut s.c,s.edit,now,"Manually reviewed")}
         else if a=="confirm:void"{changed=chart.void_event(mut s.c,s.edit,now)}
+        else if a=="retimeUTC"{
+            let stamp=std.num.parse_u64(r.value) ?? {f.notice="Invalid date or time.";return}
+            if stamp==0 || stamp>now {f.notice="Choose a past date and time.";return}
+            changed=chart.retime(mut s.c,s.edit,now,stamp)
+        }
         else if a=="retime"{
             let mins=std.num.parse_u64(s.fields[6]) ?? 9999999
             if mins>10080 || mins>now/60000 { f.notice="Use 0 to 10080 whole minutes.";return }
@@ -121,9 +126,20 @@ priv fn recovery(mut s:Desk,r:Request,mut f:Frame) {
     let next=blank(r.now)
     if a=="confirm:demo" {next=example(r.now)}
     else if a=="import" {
+        if r.value.len()>25*1024*1024 {f.notice="Backup exceeds 25 MiB.";return}
+        if r.value.contains("blood-full-workspace") {
+            if restore_all(r.value,s,mut f) is .Some(t) {s=move t;return}
+        }
         if chart.restore(r.value) is .Some(c) {next.c=c;f.notice="Restored a Blood case"}
         else if restore_workspace(r.value) is .Some(recovered) {next=move recovered; f.notice="Restored recorded entries and drafts"}
         else if chart.import_v59(r.value) is .Some(c) {
+            let drafts=chart.v59_drafts(c)
+            next.fields[15]=drafts.weight_basis.clone()
+            next.vit=drafts.vit.clone()
+            next.handoff=drafts.handoff.clone()
+            if !drafts.narrative.is_empty(){
+                next.care=Care{current:CareEntry{id:3, values:[drafts.narrative.clone(),"",""]}}
+            }
             next.c=c
             f.notice="Imported v59. Review retained source for drafts and structured details."
         }else{f.notice="Unrecognized or invalid backup. Existing case retained.";return}
@@ -149,6 +165,7 @@ priv fn recovery(mut s:Desk,r:Request,mut f:Frame) {
         return
     }
     next.dark=s.dark
+    next.directory.provider=s.directory.provider.clone()
     next.guide=Guide{}
     next.favorites=s.favorites.clone()
     next.archives=s.archives.clone()
@@ -158,6 +175,7 @@ priv fn recovery(mut s:Desk,r:Request,mut f:Frame) {
         while next.archived_forms.len()<next.archives.len(){next.archived_forms.push("")}
         next.archives.push(s.c.clone())
         let saved=s.clone()
+        saved.guide=Guide{}
         saved.archives=[]
         saved.archived_forms=[]
         saved.c=chart.fresh(s.c.opened)
@@ -172,6 +190,7 @@ priv fn recovery(mut s:Desk,r:Request,mut f:Frame) {
 priv fn change(mut s:Desk,r:Request,mut f:Frame) {
     let a=r.act
     if a.is_empty(){return}
+    if a=="archive:export" {export_workspace(s,mut f);return}
     if a=="import" || a=="backup" || a=="source" || a=="pdf" || a=="report" ||
         a=="confirm:new" || a=="confirm:demo" || a.starts_with("confirm:restore:") || a.starts_with("confirm:drop:") {
         recovery(mut s,r,mut f)
@@ -192,6 +211,14 @@ priv fn change(mut s:Desk,r:Request,mut f:Frame) {
         s.item=0
         s.offset=0
         s.query=a[7..].clone()
+    }
+    else if a=="trend:show" && r.index<chart_labels().len() {s.metric=r.index;f.reset=true}
+    else if a.starts_with("trend:card:") {
+        let i=to_index(a[11..].clone())
+        if i>=chart_labels().len(){return}
+        navigate(mut s,"Vitals",mut f)
+        s.trend=true
+        s.metric=i
     }
     else if a=="trend" {
         if s.screen=="Vitals" && s.trend {s.trend=false}
@@ -247,10 +274,11 @@ priv fn change(mut s:Desk,r:Request,mut f:Frame) {
         s.offset=0
         if a=="note"{s.fields[1]="Note"}
     }else if a.starts_with("open:") || a=="closeEdit" || a=="editVitals" || a=="log" || a=="logPending" ||
-        a=="amend" || a=="retime" || a=="resolve" || a=="confirm:void" || a=="confirm:undo" ||
+        a=="amend" || a=="retimeUTC" || a=="retime" || a=="resolve" || a=="confirm:void" || a=="confirm:undo" ||
         a=="saveVitals" || a=="confirm:clearVitals" {write_entry(mut s,r,mut f)}
     else if a.starts_with("drug:") {drug_event(mut s,r,mut f)}
     else if a.starts_with("sheet:") {sheet_event(mut s,r,mut f)}
+    else if a.starts_with("rapid:"){rapid_event(mut s,r,mut f)}
     else if a.starts_with("resus:") {resus_event(mut s,r,mut f)}
     else if a.starts_with("study:"){study_event(mut s,r)}
     else {reader_event(mut s,r,mut f)}

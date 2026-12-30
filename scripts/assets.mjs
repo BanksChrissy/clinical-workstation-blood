@@ -56,24 +56,86 @@ for(const kind of ['Treatment','Operations']){
  })
  put(kind,sheets)
 }
+import {medicationCatalog} from '../reference/v59/med-catalog.mjs'
+import {countyDoseLevel,countyFormularyPage} from '../reference/v59/county-dose.mjs'
+import {sourcePages} from '../reference/v59/county-tools.mjs'
+import {agencyTopicsForWorksheet, isAgencyMedication} from '../reference/v59/agency-context.mjs'
 const proto=read('protocols.json')
-put('Protocols',proto.items.map(x=>doc(x.title,x.category+'   /   p. '+x.page, x.summary+'\n\nEdition '+proto.edition+'   /   pp. '+x.page+'–'+x.end+'\n'+x.url,x.keywords)))
 const fac=read('facilities.json')
-put('Facilities',fac.facilities.map(f=>({...doc(f.name,[f.code,f.type,...f.tags].join('  ·  '),[f.address,f.phone,f.trauma,f.note,'',fac.notice,'Directory snapshot '+fac.checked].filter(Boolean).join('\n'),f.aliases),code:f.code,lat:f.lat??0,lng:f.lng??0,category:f.type})))
-put('Agency',agencyTopics.map(t=>doc(t.title,'AMR / MedicWest   ·   v59',t.blocks.map(b=>[agencySources[b.source]?.name||b.source,b.pages,...b.lines].join('\n')).join('\n\n'),t.tags)))
+const byPage=page=>proto.items.findIndex(p=>p.page<=page && p.end>=page)
+const pageLink=page=>{
+  const idx=byPage(page)
+  if(idx<0) throw Error('Page missing '+page)
+  const p=proto.items[idx]
+  return {label:p.title, caption:p.category+'   /   p. '+page, to:'Protocols', id:idx+1}
+}
+const ext=(label,url)=>({label,url})
+const specials={63:'Stroke',29:'STEMI/PCI',25:'Burn',87:'Burn',129:'Peds',135:'Trauma',131:'Public intoxication',39:'L&D',41:'L&D',43:'L&D',97:'Peds'}
+const groups=['Adult','Pediatric']
+const roleLabel=(name,group,row)=>countyDoseLevel(name,group,row)||'Check scope'
+const sourceList=(m,mode)=>[...new Set(m[mode].flatMap(sourcePages))]
+const cardLink=(i,mode='')=>({label:medicationCatalog[i].name,caption:'Drug card',to:'Drug cards',id:i+1,mode})
+put('Protocols',proto.items.map(x=>{
+  const range=x.page===x.end?'p. '+x.page:'pp. '+x.page+'–'+x.end
+  const tags=[x.keywords,...Array.from({length:x.end-x.page+1},(_,i)=>x.page+i)].join(' ')
+  const body=[x.summary,x.scope?'Scope   /   '+x.scope:'','SNHD · '+proto.edition+' · '+range,'Index summary only. Check the full pathway and current directives.'].filter(Boolean).join('\n\n')
+  const links=[ext('SNHD PDF   ·   '+range,x.url)]
+  if(x.updateUrl) links.push(ext('MAB update',x.updateUrl))
+  for(const [i,m] of medicationCatalog.entries()) {
+    if(countyFormularyPage(m.name)===x.page) {links.push(cardLink(i));continue}
+    for(const mode of groups) {
+      if(groups.includes(x.category)&&mode!==x.category) continue
+      if(sourceList(m,mode).some(p=>p>=x.page&&p<=x.end)) links.push(cardLink(i,mode))
+    }
+  }
+  links.push(...x.related.map(pageLink))
+  return {...doc(x.title,x.category+'   /   '+range,body,tags),category:x.category,page:x.page,links,specialty:specials[x.page]||''}
+}))
+put('Facilities',fac.facilities.map(f=>{
+  const directory=fac.sources[f.type]
+  const links=[ext('SNHD directory   ·   '+fac.dates[f.type],directory)]
+  if(f.phoneSource!==f.type && fac.sources[f.phoneSource])links.push(ext('Phone source',fac.sources[f.phoneSource]))
+  links.push(pageLink(f.type==='alternate'&&!f.tags.includes('Remote ED')?131:134))
+  const body=[f.address,f.phone,f.trauma,f.note,'',fac.notice,'Directory snapshot '+fac.checked,
+    f.coordinateSource?'Approximate coordinates · '+f.coordinateSource:'No map coordinates on file.'].filter(Boolean).join('\n')
+  return {...doc(f.name,[f.code,f.suffix,f.type,...f.tags].filter(Boolean).join('  ·  '),body,[f.aliases,f.address,f.trauma,f.phone].join(' ')),code:f.code,site_id:f.id,lat:f.lat??0,lng:f.lng??0,category:f.type,labels:f.tags,links}
+}))
+put('Agency',agencyTopics.map(t=>{
+  const links=[]
+  const body=t.blocks.map(b=>{
+    const src=agencySources[b.source]
+    if(src.url) {
+      const page=b.page||b.pages.match(/\d+/)?.[0]
+      const url=src.url+(page?'#page='+page:'')
+      if(!links.some(l=>l.url===url))links.push(ext(src.label+'   ·   '+b.pages,url))
+    }
+    return [src.name,src.date,b.pages,...b.lines].join('\n')
+  }).join('\n\n')
+  const labels=clinicalWorksheetTypes.filter(title=>agencyTopicsForWorksheet(title).includes(t.id))
+  if(['controlled','waste'].includes(t.id))labels.push(...medicationCatalog.filter(m=>isAgencyMedication({Drug:m.name})).map(m=>m.name))
+  return {...doc(t.title,'AMR / MedicWest   ·   '+[...new Set(t.blocks.map(b=>agencySources[b.source].label))].join(' · '),body,t.tags+' '+labels.join(' ')),code:t.id,labels,links}
+}))
 put('Diagnostics',diagnosticPathways.map(({id,title,category,...rest})=>doc(title,category,prose(rest))))
 put('Tools', [...diagnosticTools,...firstPass].map(({id,title,name,tier,...rest})=>doc(title||name,tier||'First pass',prose(rest))))
 put('Chapters',rows('reference-pack','part-').flatMap(x=>x.chapters).map(x=>doc(x.title,x.id+'   /   '+x.category,x.pages.map(p=>p.text).join('\n\n'),x.id)))
-import {medicationCatalog} from '../reference/v59/med-catalog.mjs'
-put('Drug cards', medicationCatalog.map(m=>doc(m.name,'Medication reference','',
-  [...m.Adult,...m.Pediatric].map(r=>r.label).join(' '))))
+put('Drug cards',medicationCatalog.map(m=>{
+  const page=countyFormularyPage(m.name)
+  const links=page?[pageLink(page)]:[]
+  for(const mode of groups)for(const p of sourceList(m,mode)) {
+    if(p>=120 || (mode==='Adult'?p<72:p>=72))links.push({...pageLink(p),mode})
+  }
+  if(isAgencyMedication({Drug:m.name}))for(const id of ['controlled','waste']) {
+    const i=agencyTopics.findIndex(t=>t.id===id)
+    links.push({label:agencyTopics[i].title,caption:'AMR / MedicWest',to:'Agency',id:i+1})
+  }
+  const terms=groups.flatMap(g=>m[g].flatMap(r=>[r.label,...r.routes,...sourcePages(r)])).join(' ')
+  const levels=groups.map(mode=>m[mode].map(r=>roleLabel(m.name,mode,r)+'   /   '+r.label).join('\n'))
+  const sub=page?'SNHD   /   formulary p. '+page:groups.some(g=>sourceList(m,g).length)?'SNHD   /   pathway':'Supplemental or manual'
+  return {...doc(m.name,sub,'',terms),category:sub.startsWith('SNHD')?'SNHD':'Other',links,labels:levels}
+}))
 const index=[]
 for (const category of ['Protocols','Drug cards','Facilities','Agency','Diagnostics','Tools','Chapters']) {
   JSON.parse(assets[category]).forEach(({title,sub,tags}, i)=>{
-    if (category==='Protocols') {
-      const {page,end}=proto.items[i]
-      for (let p=Number(page);p<=Number(end);p++) tags+=' '+p
-    }
     index.push({...doc(title,sub,'',tags),category,code:String(i+1)})
   })
 }

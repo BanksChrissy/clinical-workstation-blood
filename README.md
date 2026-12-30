@@ -1,45 +1,46 @@
-# Clinical Workstation · Blood
+# Blood
 
-[Open the workstation](https://bankschrissy.github.io/clinical-workstation-blood/)
+[Open Blood](https://bankschrissy.github.io/clinical-workstation-blood/) · [Field guide](https://bankschrissy.github.io/clinical-workstation-blood/#snhd) · [Agency references](https://bankschrissy.github.io/clinical-workstation-blood/#agency)
 
-**Simulation only.** Use fictional EMS cases. The application and reference material have no clinical validation. Local saves and exports are unencrypted. Keep patient and employer data out of this workspace.
+Blood is a local-first EMS simulator written in Blood. The same engine handles charting, calculations, layouts and actions in a WebAssembly Canvas app and a native Qt desktop app.
 
-Blood runs the encounter logic, calculations, layout and controls. The web edition compiles to WebAssembly and draws on Canvas. The desktop edition uses a native Blood library and Qt.
+**Simulation only.** Use invented encounters. Clinical and operational validation are outstanding. Keep real patient and employer information out of Blood. Cases, drafts and exports are unencrypted.
 
-![Workstation overview with a fictional encounter, vital trends and recent events](docs/overview.png)
+![Blood overview with a training case, serial vitals and quick entry](docs/overview.png)
 
-## Try a case
+## Try it
 
-1. Explore the training case or choose **Cases → New case**. On narrow screens, **More** opens the full list of workspaces. **Night** changes the appearance.
-2. Enter a vital set. In **Workup**, record a partial ABCDE survey, mark a body region or choose a presenting problem and tap the observed findings.
-3. Open an entry in **Timeline** to correct it, review revisions or add linked reassessment vitals. **Handoff** collects pending entries and unfinished drafts for review.
-4. Open [Field guide](https://bankschrissy.github.io/clinical-workstation-blood/#snhd) from a worksheet to search 522 references. Save frequent topics and choose **Return** to resume. The [agency index](https://bankschrissy.github.io/clinical-workstation-blood/#agency) contains the 19 copied topics.
-5. Use **Cases → Export case with drafts** to move the active simulation between devices. Choose **Export current case as JSON** to omit current Blood drafts. Imported cases also retain the original v59 JSON, which may contain old drafts.
+- On iPhone, open the link in Safari and choose **Share → Add to Home Screen**. The shortcut uses the name **Blood** and the red drop. Open online once and check for **Offline ready**. An old shortcut may retain its original name and icon.
+- Start with the example or select **Cases → New case**. On phones, use the bottom bar for Vitals, Meds, Timeline and More. Tap a measurement on Overview to see its history. **Field guide → Return** restores the open form.
+- Use **Workup** for the focused exam, ABCDE, body map or differential. **Scores** stores separate drafts. **Resuscitation** logs quick actions immediately. The CPR cycle remains visible while consulting a reference.
+- Review incomplete entries and draft work under **Handoff**. Open a Timeline row to add linked observations, edit, retime or void it. Corrections retain the original entry. Handoff wording requires review after a change.
+- **Cases → Settings** on the web opens device tools for the manual, renewal dates and local storage. The desktop version displays the storage location. Neither edition syncs to an account.
 
-## Offline use and storage
+## Field guide
 
-- **Web.** Load the [hosted app](https://bankschrissy.github.io/clinical-workstation-blood/) fully while online. Supported browsers can cache it for later offline use. Test reopening it offline before relying on the cache. Clearing site data may erase both the cache and local cases.
-- **Standalone.** Run `make web` and open `build/Clinical_Workstation_Blood.html`. It includes the application and reference packs and makes no network requests.
-- **Desktop.** Follow [BUILD.md](BUILD.md). Run `make demo` for a temporary session or `make run` for local autosave. The Linux package includes [launch instructions](docs/LINUX.txt).
+Search 522 topics, including 112 protocol summaries, 53 medication cards, 43 facilities, 19 agency topics, 34 diagnostic pathways, 42 tools and 219 chapters. The separate code index includes 74,114 ICD-10-CM entries. Source links require internet access. Verify current authorized policies independently. The provider filter is a study aid and cannot establish scope.
 
-There is no account sync. The web app saves locally when browser storage is available. Storage can be blocked, full or temporary. Export JSON before closing if a storage warning appears. Switching cases archives recorded entries and local drafts together, up to 20 saved cases. Export each archived case separately.
+The facility directory supports manual coordinates and straight-line distance sorting. In the web edition, **Locate once** requests a position only after confirmation. Position data stays out of saved cases. It is not live routing or availability. Optional facility notes are stored separately in the browser and encrypted with a user-supplied passphrase. Losing the passphrase loses access to that note.
 
-## Coverage
+The web edition can store a user-selected July 2026 SNHD PDF and export the selected section offline. The title and 183-page count provide an edition check only. Browser dictation uses explicit on-device recognition where available, or the keyboard. Review the wording before applying.
 
-| Workspace | Available features |
+## Records and portability
+
+The browser saves locally and uses IndexedDB for larger sessions. Clearing site data may erase cases, settings and offline access. Keep exports before changing browsers, deleting a shortcut or moving devices.
+
+| Cases action | What travels |
 | --- | --- |
-| Overview, Patient, Vitals | Quick entry, recorder switching, structured history, run clock, serial measurements, four trend plots and a table |
-| Workup, Scores | ABCDE, front and back body maps, 21 presentations with 98 distinct findings, differential review, diagnostic notes, RACE, NIHSS, Apgar, GCS, RASS, mental status exam and two conditional study models |
-| ECG, Resuscitation | Lead-specific findings and notes, CPR cycle, active time, pauses, compressor changes, rhythm and pulse records, electrical events and a reversible-cause checklist |
-| Treatment, Operations | 37 worksheets with quick entry, repeatable rows, linked records, pending items and structured corrections |
-| Medication, Calculator | 53 reference cards, arrest shortcuts, order calculations and separate medication review and correction |
-| Library | Protocol summaries, 219 chapters, pathways, tools, agency topics, ICD-10-CM search and a filterable Clark County facility map |
-| Timeline, Handoff, Cases | Search, revision history, undo, investigations, narrative, disposition, editable handoff, text and PDF reports, JSON transfer and v59 import |
+| Export current case as JSON | Recorded entries, revisions and retained import source |
+| Export case with drafts | One active case plus unrecorded work |
+| Export all cases and drafts | Active case and local archives, subject to a 25 MiB limit |
+| Import | One case, a full Blood workspace or an editable v59 export |
 
-## Scope and verification
+An import preserves existing cases, subject to a limit of 20 archived cases. Device-only notes, renewal dates and manual files stay on the device. The full workspace includes local display choices and favorites. The clinical, handoff, reviewed and audit PDF reports serve different review needs. Full audit includes draft information. Browser reports use the print dialog if the PDF fonts cannot reproduce the text.
 
-The [v59 snapshot](reference/v59) is copied from commit `bac824005ca823b8a7c2610f5f48568ed5636dd4`. Builds read the copy. The workstation does not open the original database. [Import notes](lib/chart/README.md) explain which v59 fields become editable and how to retrieve the retained source.
+The original [v59 snapshot](reference/v59) is preserved at commit `bac824005ca823b8a7c2610f5f48568ed5636dd4`. Blood never opens its autosave. The importer maps all 37 worksheet types and supports structured medication corrections where a historical weight snapshot exists. Text-only legacy entries, oversized repeat groups and some draft types still need review in the retained JSON. See [import limits](lib/chart/README.md). Report layouts and some editor interactions differ from v59.
 
-This port does not reproduce every v59 workflow or report layout. The facility map uses stored coordinates without live availability or routing. References are snapshots. There is no monitor connection, automatic ECG interpretation or ePCR submission. Browser dictation is limited to narrative drafts on devices that support local speech recognition. It requires a manual start and review. You can also type or use your keyboard microphone. Custom drawing limits screen-reader support. Desktop exports PDF directly. The browser opens its print dialog.
+## Build and verify
 
-[Application code](app) and [Blood libraries](lib) are shared by the [two hosts](hosts). Run `make test` for native and VM tests, comparisons with v59, Qt checks and WebAssembly scenarios. These checks measure software behavior. See the [calculator](lib/calc/README.md) and [reasoning](lib/reason/README.md) notes for assumptions and limits.
+See [BUILD.md](BUILD.md) for the toolchain. Use `make web` for the self-contained `build/Blood.html` and installable `build/pages/`. Use `make demo` for a temporary desktop session or `make run` for local autosave. Desktop and browser saves are separate.
+
+Run `make test` for both Blood engines, v59 comparisons, Qt checks, worksheet coverage, rapid logging, recovery, imports and guide tests. Additional browser checks are in [BUILD.md](BUILD.md). These checks measure software behavior. See [calculation](lib/calc/README.md) and [assessment](lib/reason/README.md) assumptions and limits.

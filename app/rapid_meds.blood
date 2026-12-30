@@ -1,0 +1,169 @@
+namespace station
+
+// A separate picker uses the identical, checked medication presets. A full
+// medication draft can remain open while logging a distinct rapid event.
+priv fn rapid_med_context(s:Desk)->Desk{
+    let copy=blank(s.c.opened)
+    copy.screen="Medication"
+    copy.c.weight=s.c.weight.clone()
+    copy.c.recorder=s.c.recorder.clone()
+    copy.group=s.group.clone()
+    copy.fields[15]=s.fields[15].clone()
+    copy.med.hot=s.rapid.hot.clone()
+    copy.med.quick=true
+    copy
+}
+priv fn rapid_med_action(s:Desk,key:str)->str{
+    "rapid:give:${s.c.opened}:${s.group}:${s.rapid.hot}:${s.c.weight}:${s.fields[15]}:${s.rapid.performer}:$key"
+}
+priv fn rapid_med_picker(mut p:Page,s:Desk){
+    full(mut p,"Back without recording","rapid:back",0)
+    heading(mut p,"${s.rapid.hot}  /  Arrest bolus")
+    field(mut p,"Patient group",s.group,"group",["Unspecified","Adult","Pediatric"])
+    drug_weight(mut p,s)
+    field(mut p,"Performed by",s.rapid.performer,"rapid:performer",rapid_crew(s))
+    let choices=med_presets(rapid_med_context(s))
+    if choices.is_empty(){
+        paragraph(mut p,"Enter a group, weight and measured or estimated basis to use a recorded-dose shortcut.",true)
+    }else{
+        paragraph(mut p,"Tap the actual dose and route to log immediately. Only for simulated administrations.",false)
+        for i in 0..choices.len(){
+            if i%2==1{continue}
+            let a=choices[i]
+            let b=choices[i+1]
+            paragraph(mut p,a.label,false)
+            if a.formula!="" {paragraph(mut p,"${a.formula} · ${s.c.weight} kg (${s.fields[15]})",true)}
+            let left=p.x
+            let top=p.y
+            let w=(p.w-10)/2
+            button(mut p,left,top,w,"${a.amount} mg IV",rapid_med_action(s,a.id),2)
+            button(mut p,left+w+10,top,w,"${b.amount} mg IO",rapid_med_action(s,b.id),2)
+            p.y+=54
+        }
+        full(mut p,"Given · dose and route pending",rapid_med_action(s,"pending"),0)
+    }
+    full(mut p,"Open full medication entry","go:Medication",0)
+    paragraph(mut p,"From v59 · Meds.pdf pp. 1, 2, 4 and 2025 AHA adult and pediatric cardiac arrest algorithms. No automatic sequence.",true)
+}
+
+priv fn rapid_med_event(mut s:Desk,r:Request,mut f:Frame) {
+    if r.act=="rapid:back" {s.rapid.hot="";f.reset=true;return}
+    if r.act.starts_with("rapid:hot:"){
+        let name=r.act[10..].clone()
+        if hot_meds().contains(name){s.rapid.hot=name.clone();f.reset=true}
+        return
+    }
+    let med=rapid_med_context(s)
+    let choices=med_presets(med)
+    if choices.is_empty(){f.notice="Check patient group, weight and basis.";return}
+    let selection=r.clone()
+    selection.act=""
+    if r.act==rapid_med_action(s,"pending") {selection.act="drug:given"}
+    for item in choices {
+        if r.act==rapid_med_action(s,item.id) {selection.act=med_shortcut_action(med,item)}
+    }
+    if selection.act=="" {f.notice="Values changed. Review the current choices.";return}
+    med_apply_shortcut(mut med,selection,mut f)
+    if med.fields[32]!=s.rapid.hot {return}
+    if s.rapid.performer!="" {med.fields[38]="Performed by · ${s.rapid.performer}"}
+    med.med.extra.recorder=s.c.recorder.clone()
+    med.med.extra.certainty="Actual"
+    let note=drug_draft(med)
+    if note.error!="" {f.notice=note.error;return}
+    let id=med_commit(mut med,note,r.now,mut f)
+    if id==0 {f.notice="Unable to save. Check medication details.";return}
+    let event=med.c.events[0]
+    for e in chart.effective(s.c) {
+        if e.kind=="Medication" && e.entered<=r.now && r.now-e.entered<700 && e.structured==event.structured {
+            f.notice="Already logged · #${e.id}"
+            return
+        }
+    }
+    let next=chart.record_at(mut s.c,r.now,r.now,event.kind,event.label,event.detail,event.pending)
+    if next==0 {f.notice="Medication not saved.";return}
+    s.c.events[next-1].structured=event.structured.clone()
+    s.rapid.hot=""
+    s.rapid.receipt=next
+    f.notice="Logged · ${event.label} · #$next"
+    f.reset=true
+}
+
+// Include only explicitly recorded arrest boluses in the latest arrest.
+// A pause, study card, infusion, order, or unrelated note never starts it.
+priv fn rapid_timers(mut p:Page,rows:Vec<chart.Event>,c:CprClock,now:u64){
+    let epi:u64=0
+    let pending=false
+    let returned=false
+    let shocks:u64=0
+    for e in rows {
+        if e.t>now{continue}
+        let k=resus_kind(e)
+        if k=="ROSC" || k=="Rearrest" {
+            returned=k=="ROSC"
+            epi=0
+        }
+        if k=="Shock delivered" || (k=="Electrical therapy" && e.detail.contains(" J delivered")) {shocks+=1}
+        if !returned && has_med(e) {
+            let m=std.json.decode<MedRecord>(e.structured) ?? continue
+            if m.schema=="med-1" {
+                if med_identity(med_name(m))=="Epinephrine" && m.context=="Cardiac arrest" &&
+                   m.delivery=="Bolus" && m.status=="Administered" {epi=e.t;pending=e.pending}
+            }
+        }
+    }
+    if epi>0 {p.f.running=true}
+    let label=if epi>0 {chart.duration(now-epi)}else{"—"}
+    let status=if pending && epi>0 {" · pending"}else{""}
+    let time=if c.active && c.cycle<120000 {"Checkpoint in ${chart.duration(120000-c.cycle)}"}else if c.active{"2 min checkpoint reached"}else if c.paused{"Cycle paused"}else{"CPR inactive"}
+    let x=p.x
+    let y=p.y
+    let w=(p.w-8)/2
+    box(mut p,x,y,w,55,"#DBEEE9",9)
+    box(mut p,x+w+8,y,w,55,"#FFFFFF",9)
+    text(mut p,x+9,y+4,w-12,21,"Shocks · $shocks",13,600,"#104F49")
+    text(mut p,x+9,y+26,w-12,24,time,if w<200{12}else{15},650,"#104F49")
+    text(mut p,x+w+17,y+4,w-12,21,"Epi · arrest bolus$status",if w<200{11}else{13},600,"#495F70")
+    text(mut p,x+w+17,y+26,w-12,24,label,17,650,"#18374A")
+    p.y+=63
+}
+
+priv fn rapid_crew(s:Desk)->Vec<str>{
+    let crew:Vec<str>=[]
+    if !s.c.crew.is_empty(){
+        crew.push("")
+        for name in s.c.crew {crew.push(name.clone())}
+    }
+    crew
+}
+
+// Each picker logs on selection, not on opening the picker.
+priv fn rapid_controls(mut p:Page,s:Desk){
+    let left=p.x
+    let top=p.y
+    let w=(p.w-16)/3
+    for i in 0..3 {
+        let drug=hot_meds()[i]
+        button(mut p,left+i*(w+8),top,w,drug,"rapid:hot:$drug",2)
+    }
+    p.y+=52
+    let a:Vec<str>=["rhythm","airway","access","electrical","more","performer"]
+    let labels:Vec<str>=["Rhythm / pulse","Airway","IV / IO / other","Electrical","Other event","Performer"]
+    let n:u64=if p.w>=620{3}else{2}
+    let width=(p.w+8)/n-8
+    for i in 0..a.len() {
+        let y=p.y
+        let x=left+i%n*(width+8)
+        if i==5{
+            field_at(mut p,x,y,width,"Performed by",s.rapid.performer,"rapid:performer",rapid_crew(s))
+        }else{
+            field_at(mut p,x,y,width,"Log on selection",labels[i],"rapid:${a[i]}",rapid_choices(a[i]))
+        }
+        if i%n==n-1 {p.y+=70}
+    }
+    let count=chart.pending_items(s.c).len()
+    pair(mut p,"Mark event","rapid:mark","Pending · $count","pending")
+    if s.rapid.target>0 {full(mut p,"Resume details · #${s.rapid.target}","rapid:resume",3)}
+    if s.rapid.receipt>0 {
+        if chart.lookup(s.c,s.rapid.receipt) is .Some(e) {timeline_row(mut p,e)}
+    }
+}

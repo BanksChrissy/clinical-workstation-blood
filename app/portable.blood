@@ -1,0 +1,63 @@
+namespace station
+
+// One portable file for the active case plus local archives. Unlike a handoff
+// this includes drafts. A restore must not evict an existing case to fit.
+@derive(std.Json)
+priv struct WorkspaceArchive {
+    format:str
+    version:u64
+    session:Desk
+}
+
+priv fn export_workspace(s:Desk,mut f:Frame) {
+    let snapshot=s.clone()
+    snapshot.guide=Guide{}
+    let data=std.json.encode(WorkspaceArchive{format:"blood-full-workspace",version:1,session:move snapshot})
+    if data.len()>25*1024*1024 {f.notice="Workspace exceeds 25 MiB. Save cases individually.";return}
+    f.content=move data
+    f.export_name="Blood-workspace-${s.c.opened}.json"
+}
+
+priv fn restore_all(raw:str,current:Desk,mut f:Frame)->Option<Desk>{
+    let archive=std.json.decode<WorkspaceArchive>(raw) ?? return .None
+    if archive.format!="blood-full-workspace" || archive.version!=1 {return .None}
+    let next=archive.session.clone()
+    if !safe(next) || !sections().contains(next.section){return .None}
+    for c in next.archives {if !chart.valid(c){return .None}}
+    for entry in next.archived_forms{
+        if entry.is_empty(){continue}
+        let draft=std.json.decode<Desk>(entry) ?? return .None
+        if !draft.archives.is_empty() || !draft.archived_forms.is_empty() || !safe(draft){return .None}
+    }
+    let keep=chart.has_content(current.c) || !draft_names(current).is_empty()
+    let extra:u64=if keep{1}else{0}
+    if current.archives.len()+next.archives.len()+extra>20 {
+        f.notice="Not enough archive space. All current cases retained."
+        return .Some(current.clone())
+    }
+    while next.archived_forms.len()<next.archives.len(){next.archived_forms.push("")}
+    for i in 0..current.archives.len(){
+        next.archives.push(current.archives[i].clone())
+        let data=if i<current.archived_forms.len(){current.archived_forms[i].clone()}else{""}
+        next.archived_forms.push(move data)
+    }
+    if keep {
+        let local=current.clone()
+        local.guide=Guide{}
+        local.archives=[]
+        local.archived_forms=[]
+        local.c=chart.fresh(current.c.opened)
+        next.archives.push(current.c.clone())
+        next.archived_forms.push(std.json.encode(local))
+    }
+    next.screen="Overview"
+    next.edit=0
+    next.query=""
+    next.item=0
+    next.offset=0
+    next.worksheet=0
+    next.guide=Guide{}
+    f.reset=true
+    f.notice="Restored workspace. Previous cases retained."
+    .Some(move next)
+}

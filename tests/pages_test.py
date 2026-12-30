@@ -40,6 +40,22 @@ try:
         wait(ready)
         wait("!!navigator.serviceWorker.controller")
         assert tab.evaluate("navigator.serviceWorker.controller.scriptURL") == root + "sw.js"
+        assert tab.title() == "Blood"
+        assert tab.locator('meta[name=apple-mobile-web-app-title]').get_attribute("content") == "Blood"
+        assert tab.locator('link[rel=apple-touch-icon]').get_attribute("href") == "./apple-touch-icon.png"
+        assert tab.locator('link[rel=manifest]').get_attribute('href') == './manifest.webmanifest'
+        import json, struct
+        manifest = json.loads((public/"pages"/"manifest.webmanifest").read_text())
+        assert manifest["name"] == manifest["short_name"] == "Blood"
+        for file, size in [("apple-touch-icon.png",180),("blood-192.png",192),("blood-512.png",512)]:
+            png = (public / "pages" / file).read_bytes()
+            assert png[:8] == b"\x89PNG\r\n\x1a\n"
+            assert struct.unpack(">II", png[16:24]) == (size, size)
+            assert png[25] == 2, "Expected opaque RGB"
+        tap("device")
+        assert tab.locator("#device").is_visible()
+        assert "Offline" in tab.locator("#panel").inner_text()
+        tab.locator("#done").tap()
         tap("go:Vitals")
         tap("v:0")
         tab.locator("textarea").fill("85")
@@ -60,7 +76,7 @@ try:
           const c=await caches.open((await caches.keys())[0])
           return (await c.keys()).map(req=>req.url).sort()
         }""")
-        assert urls == [root + name for name in ["icon.svg", "index.html", "manifest.webmanifest"]], urls
+        assert urls == [root + name for name in sorted(["index.html","manifest.webmanifest","blood-64.png","blood-192.png","blood-512.png","apple-touch-icon.png","icon.svg","pdf-lib.js"])], urls
         assert not errors, errors
         browser.close()
         print("Pages passed touch entry, offline refresh, draft recovery and cache isolation.")

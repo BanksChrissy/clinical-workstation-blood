@@ -1,7 +1,7 @@
 // Cache only this project's public shell. Never cache case files or other projects.
 const root = new URL(self.registration.scope)
 const cacheName = 'clinical-workstation-blood-shell-' + root.pathname
-const assets = ['index.html', 'icon.svg', 'manifest.webmanifest']
+const assets = ['index.html','manifest.webmanifest','blood-64.png','blood-192.png','blood-512.png','apple-touch-icon.png','icon.svg','pdf-lib.js']
 const urls = assets.map(name => new URL(name, root).href)
 const index = urls[0]
 

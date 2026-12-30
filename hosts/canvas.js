@@ -10,6 +10,10 @@ const limit = 64 * 1024 * 1024
 const key = 'clinical-workstation-blood.session.v1'
 let state = '', saved = null, writable = true, storageNotice = ''
 let engine, packs, frame, width, scale, dpr, height, resource = ''
+let offlineReady=false
+const bloodMark=new Image()
+bloodMark.onload=()=>schedule()
+bloodMark.src='data:image/png;base64,/*MARK*/'
 let hover, focus, editing, noticeTimeout, redraw = false, guideScroll = 0
 function inform(msg, sticky = false) {
   clearTimeout(noticeTimeout)
@@ -66,15 +70,7 @@ function send(act = '', value = '', index = 0) {
       next = detail
     }
     if (!next.state || !next.nodes || !next.height) throw Error('Incomplete response.')
-    if (state !== next.state && writable) {
-      try {
-        if (localStorage.getItem(key) !== saved) temporary('Another tab changed the saved session.')
-        else {
-          localStorage.setItem(key, next.state)
-          saved = next.state
-        }
-      } catch { temporary('Browser storage unavailable or full.') }
-    }
+    if (state!==next.state && writable) persistSession(next.state)
     state = next.state
     resource = next.resource
     frame = next
@@ -94,7 +90,7 @@ function send(act = '', value = '', index = 0) {
   }
 }
 function tick() {
-  if (!frame?.running || document.hidden || promptBox.open) return
+  if (!frame?.running || document.hidden || promptBox.open || device.open) return
   try {
     const now = call({state,act:'',value:'',index:0,now:Date.now(),width,resource:'',payload:''})
     const changed = new Map()
@@ -226,6 +222,17 @@ function paint() {
     if (y+h+6 < top || y-6 > top+height) continue
     const night = fill==='#1D3040', muted = night ? '#B1C6D4' : '#536976'
     if (k === 'box') shape(x,y,w,h,size,fill)
+    if (k === 'status') {
+      const ready=offlineReady&&!writing&&writable
+      const desc=!writable?'Temporary':writing?'Saving…':ready?'Offline ready':'Saved here'
+      shape(x,y,w,h,9,dark?'#1D3444':ready?'#D9EEE8':'#E2EBEF')
+      shape(x+9,y+h/2-3,6,6,3,writable?'#119485':'#C94846')
+      label(desc,x+20,y+h/2,w-23,12,dark?'#BBDFD7':'#24495A',600)
+    }
+    if (k === 'brand' && bloodMark.naturalWidth) {
+      ctx.save();ctx.beginPath();ctx.roundRect(x,y,w,h,12);ctx.clip()
+      ctx.drawImage(bloodMark,x,y,w,h);ctx.restore()
+    }
     if (k === 'dot') shape(x,y,w,h,w/2,fill||color)
     if (k === 'poly') {
       const points=n.points
@@ -287,6 +294,16 @@ function paint() {
       if (n.opts.length) chevron(x+w-19,y+42,true)
     }
     if (k === 'plot') plot(n)
+    if (k === 'series') {
+      const pts=n.points
+      ctx.strokeStyle=ctx.fillStyle=color;ctx.lineWidth=2.5;ctx.lineJoin='round'
+      ctx.beginPath()
+      for(let i=0;i<pts.length;i+=2)ctx.lineTo(x+w*pts[i],y+h*(1-pts[i+1]))
+      ctx.stroke()
+      for(let i=0;i<pts.length;i+=2) {
+        ctx.beginPath();ctx.arc(x+w*pts[i],y+h*(1-pts[i+1]),3.5,0,Math.PI*2);ctx.fill()
+      }
+    }
     if (n === hover || n === focus) shape(x+1,y+1,w-2,h-2,8,null,n===focus?'#129d98':'#6bbdba')
   }
 }
@@ -323,8 +340,10 @@ function hit(event) {
 }
 function save(name,text) {
   if (name.endsWith('.pdf')) {
-    one('pre').textContent = text
-    window.print()
+    saveReport(name,text).catch(()=> {
+      one('pre').textContent = text
+      window.print()
+    })
     return
   }
   const link = document.createElement('a')
@@ -334,10 +353,11 @@ function save(name,text) {
   setTimeout(() => URL.revokeObjectURL(link.href),60000)
 }
 const menu=one('#menu'), apply=one('#apply'), nextField=one('#next'), cancel=one('#cancel')
-const numeric=/^(age|weight|v:([0-7]|11|12|13)|f:(6|9|1[6-9]|20|21|45|46))$/
+const numeric=/^(age|weight|guide:(volume|minutes|glucose)|v:([0-7]|11|12|13|19)|f:(6|9|1[6-9]|20|21|45|46))$/
 function activate(n) {
   if (!n) return
   const {act,sub,text,opts}=n
+  if (handleDevice(n)) return
   if (act.startsWith('confirm:') || act==='import') {
     const clears = ['confirm:demo','confirm:new','import'].includes(act) || act.startsWith('confirm:restore:')
     const warning = clears ? '\nRecorded entries and local drafts will be archived.' : ''
@@ -518,8 +538,8 @@ async function start(wasm, assets) {
   engine.__wasm_call_ctors?.()
   packs = JSON.parse(decoder.decode(raw))
   output.textContent=''
-  try { saved=localStorage.getItem(key); state=saved || '' }
-  catch { temporary('No browser storage.') }
+  try { await restoreSession() }
+  catch { state=''; temporary('Previous storage unavailable. Existing save left untouched.') }
   resize()
   if (frame && frame.section!=='Library' && ['#snhd','#agency'].includes(location.hash)) {
     send(location.hash==='#agency'?'guide:agency':'guide:open')

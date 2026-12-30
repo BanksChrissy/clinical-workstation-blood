@@ -1,4 +1,4 @@
-# Build the Blood workstation
+# Build Blood
 
 Run the commands from the checkout directory containing `workspace.blood`.
 Use fictional cases only. The desktop application can save records on disk
@@ -82,7 +82,7 @@ plugin's system libraries. The screenshot and Qt tests run offscreen.
 make web
 ```
 
-Open `build/Clinical_Workstation_Blood.html` in a modern browser with
+Open `build/Blood.html` in a modern browser with
 WebAssembly support. The bundle contains the module and offline collections.
 `make wasm` builds just `build/station.wasm` and the collections. The browser
 module targets `wasm32-unknown-unknown` and exports the same `station_step`
@@ -91,7 +91,7 @@ entry point as the native library.
 The same command builds the separate public site in `build/pages/`. Publish
 the contents, including `.nojekyll`, to the root of the `gh-pages` branch.
 Serve that directory over HTTPS or localhost for the offline cache. The worker
-uses a scope relative to this project and stores only the bundled app, icon
+uses a scope relative to this project and stores only the application bundle, icons, PDF library
 and web manifest. Each online navigation tries the server for an update.
 Keep the previous checkout's compiled module outside the working tree to
 verify a saved session upgrade with `node tests/upgrade.mjs /path/to/previous/station.wasm`.
@@ -136,12 +136,19 @@ After `make web`, run the offline file test with a local Playwright installation
 The file test opens a fresh browser context, simulates speech input and keeps
 its downloads in a temporary directory. The Pages test uses a loopback HTTP
 server, tests touch entry and switches the browser offline before reloading.
+The device test uses an isolated browser, mock manual and fictional local
+notes. The PDF test checks all four downloads and the Unicode print fallback.
+Install pdftotext to include independent text extraction when available.
+The PDF adapter ships the MIT-licensed pdf-lib distribution and its license
+from the v59 tree. The icon files are ready to publish as-is.
 
 ```sh
 python -m pip install playwright
 python -m playwright install chromium
 python tests/browser_test.py
 python tests/pages_test.py
+python tests/device_test.py
+python tests/print_test.py
 ```
 
 Set `CHROMIUM_PATH` to use an existing compatible Chromium executable.

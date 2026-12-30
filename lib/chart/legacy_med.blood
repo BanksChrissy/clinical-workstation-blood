@@ -1,0 +1,90 @@
+namespace chart
+
+// Preserve exactly the recorded medication snapshot. The current weight
+// on the run is never substituted for an event's undocumented weight.
+@derive(std.Json)
+priv struct MigratedDetails {
+    number: str
+    concentration: str
+    strength: str
+    volume: str
+    site: str
+    indication: str
+    response: str
+    prescriber: str
+    check: str
+    concern: str
+    protocol: str
+    performed: str
+    certainty: str
+    recorder: str
+    missing: str
+}
+
+@derive(std.Json)
+priv struct MigratedMed {
+    schema: str = "med-1"
+    mode: str
+    weight: str
+    basis: str
+    drug: str
+    custom: str
+    status: str
+    delivery: str
+    context: str
+    dose: str
+    unit: str
+    route: str
+    order_text: str
+    notes: str
+    more: MigratedDetails
+}
+
+priv fn med_value(d: std.json.DocNode, key: str) -> str {
+    let value = item(d, key).trim()
+    match value {
+        "Not entered" | "Unknown" | "Select status" | "Select route" | "Select medication" |
+        "Select context" | "Select delivery" => "",
+        _ => value
+    }
+}
+
+priv fn migrate_med(mut e: Event, d: std.json.DocNode) {
+    let snapshot = item(d, "Weight basis (snapshot)").split(" kg; ")
+    let mode = item(d, "Mode")
+    let status = med_value(d, "Status")
+    let withheld = status == "Withheld"
+    let drug = med_value(d, "Drug")
+    let custom = med_value(d, "Other drug / fluid")
+    let context = if withheld { med_value(d, "Indication / reason withheld") } else { med_value(d, "Context") }
+    let name = if drug == "Other" { custom.clone() } else { drug.clone() }
+    if !name.is_empty() { e.label = "$name · ${if status.is_empty() { "Status pending" } else { status.clone() }}" }
+    // Without a usable original snapshot the full imported text remains
+    // reviewable and correctable through the generic timeline editor.
+    if snapshot.len() != 2 || !calc.valid_weight(snapshot[0]) ||
+        (snapshot[1] != "Estimated" && snapshot[1] != "Measured") { return }
+    let m = MigratedMed {
+        mode: if mode == "Adult" || mode == "Pediatric" { mode } else { "Unspecified" },
+        weight: snapshot[0].clone(), basis: snapshot[1].clone(),
+        drug: if drug.is_empty() { "Other" } else { drug }, custom: move custom,
+        status: move status, context: move context, delivery: med_value(d, "Delivery"),
+        dose: med_value(d, "Actual dose / rate"), unit: med_value(d, "Dose units"),
+        route: med_value(d, "Route"), order_text: med_value(d, "Ordered dose / rate"),
+        notes: item(d, "Details"),
+        more: MigratedDetails {
+            number: med_value(d, "Dose number"), concentration: med_value(d, "Concentration"),
+            strength: med_value(d, "Concentration units"), volume: med_value(d, "Administered volume (mL)"),
+            site: item(d, "Site"), indication: item(d, "Indication / reason withheld"),
+            response: item(d, "Response / reassessment"), prescriber: item(d, "Prescriber initials"),
+            check: item(d, "Independent check initials"), concern: item(d, "Safety concern / adverse event"),
+            protocol: item(d, "Protocol version"), performed: item(d, "Administration time"),
+            certainty: med_value(d, "Time certainty"), recorder: item(d, "Recorder initials"),
+            missing: item(d, "Missing values")
+        }
+    }
+    let report = calc.review(calc.Log { name: move name, status: m.status.clone(), context: m.context.clone(),
+        weight: m.weight.clone(), basis: m.basis.clone(), delivery: m.delivery.clone(), route: m.route.clone(),
+        dose: m.dose.clone(), unit: m.unit.clone(), ordered: m.order_text.clone() })
+    e.pending = report.pending || !report.error.is_empty() || item(d, "Details status") == "Pending"
+    e.structured = std.json.encode(m)
+}

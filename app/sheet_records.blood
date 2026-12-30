@@ -125,6 +125,10 @@ priv fn sheet_save(mut s: Desk, d: SheetDraft, layout: SheetView, r: Request, mu
     let index = s.c.events.len() - 1
     s.c.events[index].structured = move data
     s.c.events[index].pending = pending
+    s.c.events[index].link = 0
+    for linked in d.links {
+        if linked<=index {s.c.events[index].link=linked;break}
+    }
     f.notice = "Worksheet saved · $status"
     true
 }

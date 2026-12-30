@@ -1,11 +1,13 @@
 namespace station
 
 priv fn report(c:chart.Chart)->str {
-    let lines:Vec<str>=["CLINICAL WORKSTATION  /  FICTIONAL CASE ONLY","Handoff · UTC",chart.handoff(c),"","Complete timeline · UTC"]
+    let lines:Vec<str>=["BLOOD  /  FICTIONAL CASE ONLY","Handoff · UTC",chart.handoff(c),"","Complete timeline · UTC"]
     for e in chart.effective(c) {
         let status=if e.pending {"   [pending]"}else{""}
         lines.push("${chart.clock_utc(e.t)}    #${e.id}    ${e.label}$status\n${e.detail}")
     }
+    let totals=med_totals_report(c)
+    if !totals.is_empty(){lines.push("");lines.push(move totals)}
     std.text.join(lines,"\n")
 }
 
@@ -23,6 +25,7 @@ priv fn cases(mut p:Page,s:Desk) {
     }
     pair(mut p,"Load demo","confirm:demo","New case","confirm:new")
     full(mut p,"Import fictional v59 or Blood JSON","import",0)
+    full(mut p,"Export all cases and drafts","archive:export",0)
     heading(mut p,"Archive  /  ${s.archives.len()} of 20")
     if s.archives.is_empty(){paragraph(mut p,"No archived cases yet.",true)}
     for i in 0..s.archives.len(){
@@ -95,6 +98,9 @@ priv fn resus(mut p:Page,s:Desk,now:u64) {
     let rows = chart.effective(s.c)
     let c = cpr_clock(rows, now)
     if c.active || c.paused || c.rhythm > 0 { p.f.running = true }
+    rapid_timers(mut p,rows,c,now)
+    if s.rapid.target>0 && !s.rapid.hidden {rapid_editor(mut p,s);return}
+    if hot_meds().contains(s.rapid.hot) {rapid_med_picker(mut p,s);return}
     heading(mut p, "CPR duration   ${chart.duration(c.total)}")
     if c.active || c.paused {
         let status = if c.active { "Active" } else { "Paused   ${chart.duration(c.interruption)}" }
@@ -109,6 +115,8 @@ priv fn resus(mut p:Page,s:Desk,now:u64) {
         full(mut p, "Start CPR", act, 1)
     }
     pair(mut p, "ROSC", "resus:ROSC", "Rearrest", "resus:Rearrest")
+    pair(mut p,"Undo last action","confirm:undo","Shock delivered","rapid:shock")
+    rapid_controls(mut p,s)
     let crew: Vec<str> = []
     if !s.c.crew.is_empty() {
         crew.push("")
@@ -120,7 +128,7 @@ priv fn resus(mut p:Page,s:Desk,now:u64) {
     } else {
         full(mut p, "Log compressor change", "resus:Compressor change", 0)
     }
-    pair(mut p,"Undo last action","confirm:undo","Quick meds","drug:quick")
+    pair(mut p,"Vitals","go:Vitals","Quick meds","drug:quick")
     if c.rhythm > 0 { paragraph(mut p, "Time since rhythm entry   ${chart.duration(now-c.rhythm)}", true) }
     field(mut p,"Rhythm",s.fields[7],"f:7",["","VF","Pulseless VT","PEA","Asystole","Sinus rhythm","Monomorphic VT","Polymorphic VT","Other","Unknown"])
     field(mut p,"Pulse",s.fields[8],"f:8",["","Present","Absent","Uncertain"])
@@ -137,7 +145,8 @@ priv fn resus(mut p:Page,s:Desk,now:u64) {
 
 priv fn resus_event(mut s:Desk,r:Request,mut f:Frame) {
     let label=r.act[6..].clone()
-    let detail:str=""
+    let d=RapidEntry{group:"action",choice:label.clone(),actor:s.rapid.performer.clone()}
+    let pending=true
     if label.starts_with("CPR ") {
         let c = cpr_clock(chart.effective(s.c), r.now)
         let allowed = match label {
@@ -148,24 +157,25 @@ priv fn resus_event(mut s:Desk,r:Request,mut f:Frame) {
             _ => false
         }
         if !allowed { f.notice = "CPR state changed. Action not recorded."; return }
-        if label == "CPR cycle reset" { detail = "Timing checkpoint only" }
+        if label == "CPR cycle reset" { d.note = "Timing checkpoint only";pending=false }
+        if label == "CPR resumed" && c.paused { d.note="Interruption · ${chart.duration(c.interruption)}" }
     } else if label == "Compressor change" {
         let name = s.fields[0].trim()
-        detail = if name.is_empty() { "New compressor · Unassigned" } else { "New compressor · $name" }
+        d.note = if name.is_empty() { "New compressor · Unassigned" } else { "New compressor · $name" }
     } else if label=="Rhythm & pulse" {
         if s.fields[7].is_empty() || s.fields[8].is_empty() {f.notice="Select both observations.";return}
-        detail="${s.fields[7]}   /   Pulse ${s.fields[8]}"
+        d.group="rhythm"
+        d.pulse=s.fields[8].clone()
+        d.rhythm=s.fields[7].clone()
+        pending=false
     }else if label=="Electrical therapy" {
         let j=std.num.parse_u64(s.fields[9]) ?? 0
         if j==0 {f.notice="Enter positive whole joules.";return}
-        detail="$j J delivered"
-    }
-    if chart.record(mut s.c,r.now,"Resuscitation",label,detail)>0 {
-        if label=="Compressor change" {s.fields[0]=""}
-        if label=="Rhythm & pulse" {s.fields[7]="";s.fields[8]=""}
-        if label=="Electrical therapy" {s.fields[9]=""}
-        f.notice="Logged · $label"
-    }
+        d.group="electrical"
+        d.energy="$j"
+        pending=false
+    }else if label!="ROSC" && label!="Rearrest" {return}
+    rapid_log(mut s,d,label,pending,r.now,mut f)
 }
 
 test "legacy CPR events and corrected times drive the same clocks as the quick controls" {

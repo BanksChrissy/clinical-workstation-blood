@@ -150,10 +150,9 @@ priv fn header(mut p:Page,s:Desk,now:u64) {
         let status=if cpr.paused{"Paused"}else{"Cycle"}
         text(mut p,16,32,cw-6,20,"$status · Simulation",11,550,"#DDF9F2")
     }else{
-        box(mut p,16,27,24,8,"#7DE2BC",2)
-        box(mut p,24,19,8,24,"#7DE2BC",2)
-        text(mut p,51,9,if wide{148}else{width-240},25,if wide{"Workstation"}else{"Blood"},if wide{19}else{18},700,"#FFFFFF")
-        text(mut p,51,33,145,20,if wide{"Blood  /  Simulation"}else{"Simulation"},12,550,"#AFC8D4")
+        p.f.nodes.push(Node{k:"brand",x:8,y:10,w:44,h:44,text:"Blood home",act:"go:Overview"})
+        text(mut p,58,8,if wide{144}else{width-260},26,"Blood",if wide{23}else{20},750,"#FFFFFF")
+        text(mut p,58,34,if wide{144}else{width-286},18,"Simulation",12,550,"#AFC8D4")
     }
     if wide {
         text(mut p,x,9,w-334,25,title,17,650,"#FFFFFF")
@@ -184,7 +183,12 @@ priv fn header(mut p:Page,s:Desk,now:u64) {
     p.y=76
     let y=p.y
     text(mut p,x,y,w-106,44,s.screen,if wide{27}else{23},750,"#122E42")
-    if s.screen=="Overview" {
+    if s.screen=="Overview" && w>=330 {
+        p.f.nodes.push(Node{k:"status",x:x+w-205,y:y+4,w:102,h:36,text:"Settings",act:"device"})
+    }
+    if s.screen=="Cases" {
+        button(mut p,x+w-100,y,100,"Settings","device",0)
+    }else if s.screen=="Overview" {
         button(mut p,x+w-94,y,94,"Cases","go:Cases",0)
     }else if s.screen=="Library" {
         if !s.guide.origin.is_empty(){button(mut p,x+w-98,y,98,"Return","guide:back",1)}

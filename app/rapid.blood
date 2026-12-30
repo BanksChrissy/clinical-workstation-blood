@@ -1,0 +1,219 @@
+namespace station
+
+// Quick observations mirror v59's fastChoices. A tap captures what happened,
+// never an inferred pulse, energy, result or a future action.
+@derive(std.Json)
+priv struct RapidEntry {
+    schema:str="rapid-v1"
+    group:str=""
+    choice:str=""
+    actor:str=""
+    rhythm:str=""
+    pulse:str=""
+    energy:str=""
+    current:str=""
+    site:str=""
+    outcome:str=""
+    note:str=""
+}
+@derive(std.Json)
+priv struct Rapid {
+    performer:str=""
+    target:u64=0
+    revision:u64=0
+    entry:RapidEntry=RapidEntry{}
+    hot:str=""
+    receipt:u64=0
+    hidden:bool=false
+    cancel:bool=false
+}
+
+priv fn has_rapid(s:Desk)->bool {s.rapid.target>0 || s.fields[0]!="" || s.fields[7]!="" || s.fields[8]!="" || s.fields[9]!=""}
+priv fn is_rapid(e:chart.Event)->bool {
+    if e.kind!="Resuscitation" || !e.structured.contains("rapid-v1") {return false}
+    let r=std.json.decode<RapidEntry>(e.structured) ?? return false
+    r.schema=="rapid-v1" && !r.group.is_empty() && !r.choice.is_empty()
+}
+priv fn rapid_choices(group:str)->Vec<str> {
+    match group {
+        "rhythm"=>["VF","Pulseless VT","PEA","Asystole","Atrial fibrillation with RVR","Atrial flutter",
+            "Regular narrow-complex tachycardia","Monomorphic VT with pulse","Polymorphic VT","Bradycardia",
+            "Sinus rhythm","Other","Pulse present","Pulse absent","Pulse uncertain"],
+        "airway"=>["Bag-mask ventilation","Oxygen support","Suction","Airway adjunct","ET tube attempt",
+            "ET tube placed","SGA placed","Ventilator change"],
+        "access"=>["IV attempt","IV established","IO attempt","IO established","Ultrasound","ECG",
+            "Needle / finger decompression","Other"],
+        "electrical"=>["Shock delivered","Cardioversion delivered","Pacing started"],
+        "more"=>["Assessment performed","CPR quality checked","Post-ROSC assessment","Lab / investigation","Mark event / note"],
+        _=>[]
+    }
+}
+
+priv fn rapid_detail(d:RapidEntry)->str {
+    let lines:Vec<str>=[]
+    if d.group=="rhythm" || d.group=="electrical" {
+        if d.rhythm!="" {lines.push("Rhythm · ${d.rhythm}")}
+        if d.pulse!="" {lines.push("Pulse · ${d.pulse}")}
+    }
+    if d.group=="electrical" {
+        if d.choice=="Pacing started" {
+            lines.push(if d.current=="" {"Current pending"}else{"${d.current} mA"})
+        }else{lines.push(if d.energy=="" {"Energy pending"}else{"${d.energy} J delivered"})}
+    }
+    if d.site!="" {lines.push("Site · ${d.site}")}
+    if d.outcome!="" {lines.push("Result · ${d.outcome}")}
+    if d.note!="" {lines.push(d.note.clone())}
+    if d.actor!="" {lines.push("Performed by · ${d.actor}")}
+    std.text.join(lines," / ")
+}
+
+priv fn rapid_log(mut s:Desk,d:RapidEntry,label:str,pending:bool,now:u64,mut f:Frame){
+    let raw=std.json.encode(d)
+    if raw.len()>131072 {f.notice="Shorten your details.";return}
+    let rows=chart.effective(s.c)
+    let circulation=false
+    for e in rows {
+        if resus_kind(e)=="ROSC"{circulation=true}
+        if resus_kind(e)=="Rearrest"{circulation=false}
+        if e.entered<=now && now-e.entered<700 && e.structured==raw && e.kind=="Resuscitation" {
+            f.notice="Already recorded · #${e.id}"
+            return
+        }
+    }
+    if circulation && label=="ROSC" {f.notice="ROSC already recorded.";return}
+    let detail=rapid_detail(d)
+    let id=chart.record_at(mut s.c,now,now,"Resuscitation",label,detail,pending)
+    if id==0 {f.notice="Check the entry.";return}
+    s.c.events[id-1].structured=move raw
+    s.rapid.receipt=id
+    f.notice="Logged · $label · #$id"
+    if label=="Compressor change" {s.fields[0]=""}
+    if label=="Rhythm & pulse" && !pending {s.fields[7]="";s.fields[8]=""}
+    if label=="Electrical therapy" {s.fields[9]=""}
+}
+
+priv fn rapid_pick(mut s:Desk,group:str,choice:str,now:u64,mut f:Frame) {
+    if !rapid_choices(group).contains(choice){return}
+    let d=RapidEntry{group:group.clone(),choice:choice.clone(),actor:s.rapid.performer.clone()}
+    let label=choice.clone()
+    if group=="rhythm" {
+        label="Rhythm & pulse"
+        d.pulse=match choice {
+            "Pulse present"=>"Present","Pulse absent"=>"Absent","Pulse uncertain"=>"Uncertain",_=>""
+        }
+        if d.pulse=="" {d.rhythm=choice.clone()}
+    }else if group=="access" {label="Access · $choice"}
+    else if group=="airway" {label="Airway · $choice"}
+    rapid_log(mut s,d,label,true,now,mut f)
+}
+
+priv fn rapid_amend(mut s:Desk,now:u64,pending:bool,mut f:Frame){
+    let id=s.rapid.target
+    let e=chart.lookup(s.c,id) ?? {f.notice="Event unavailable. Draft retained.";return}
+    let d=s.rapid.entry
+    let prior=std.json.decode<RapidEntry>(e.structured) ?? return
+    if !is_rapid(e) || prior.group!=d.group || prior.choice!=d.choice ||
+       chart.revisions(s.c,id).len()!=s.rapid.revision {
+        f.notice="This entry changed. Review it in Timeline before editing again."
+        return
+    }
+    if d.group=="electrical" {
+        let amount=if d.choice=="Pacing started" {d.current.clone()}else{d.energy.clone()}
+        if (!pending || !amount.is_empty()) && (std.num.parse_u64(amount) ?? 0)==0 {
+            f.notice="Enter the positive whole amount delivered or leave blank and keep pending."
+            return
+        }
+    }
+    if d.group=="rhythm" && d.rhythm.is_empty() && d.pulse.is_empty() {
+        f.notice="Record the rhythm or pulse observed."
+        return
+    }
+    let raw=std.json.encode(d)
+    let detail=rapid_detail(d)
+    if raw.len()>131072 || !chart.amend(mut s.c,id,now,e.label,detail) {f.notice="Check entry length.";return}
+    let i=s.c.events.len()-1
+    s.c.events[i].structured=move raw
+    s.c.events[i].pending=pending
+    s.rapid.target=0
+    s.rapid.entry=RapidEntry{}
+    s.rapid.receipt=id
+    f.notice="Saved correction · #$id"
+    f.reset=true
+}
+
+priv fn rapid_event(mut s:Desk,r:Request,mut f:Frame) {
+    let a=r.act
+    let v=r.value.trim()
+    if a=="rapid:edit" && s.screen=="Timeline" {
+        let e=chart.lookup(s.c,s.edit) ?? return
+        if !is_rapid(e){return}
+        if s.rapid.target==0 {
+            s.rapid.entry=std.json.decode<RapidEntry>(e.structured) ?? return
+            s.rapid.target=e.id
+            s.rapid.revision=chart.revisions(s.c,e.id).len()
+            s.rapid.cancel=false
+        }else if s.rapid.target!=e.id {f.notice="Finish or discard the previous edit first."}
+        s.rapid.hidden=false
+        s.rapid.hot=""
+        navigate(mut s,"Resuscitation",mut f)
+        return
+    }
+    if s.screen!="Resuscitation" {return}
+    if a=="rapid:performer" {
+        if v.len()<=160 {s.rapid.performer=v.clone()}else{f.notice="Use a short performer name."}
+        return
+    }
+    if a=="rapid:resume" {s.rapid.hidden=false;s.rapid.hot="";f.reset=true;return}
+    if s.rapid.target>0 && !s.rapid.hidden {
+        if a=="rapid:cancel" {
+            if s.rapid.cancel {
+                s.rapid.target=0
+                s.rapid.entry=RapidEntry{}
+                f.reset=true
+            }else{s.rapid.cancel=true}
+            return
+        }
+        s.rapid.cancel=false
+        match a {
+            "rapid:hide"=>{s.rapid.hidden=true;f.reset=true},
+            "rapid:actor"=>s.rapid.entry.actor=v.clone(),
+            "rapid:r"=>s.rapid.entry.rhythm=v.clone(),
+            "rapid:p"=>s.rapid.entry.pulse=v.clone(),
+            "rapid:j"=>s.rapid.entry.energy=v.clone(),
+            "rapid:ma"=>s.rapid.entry.current=v.clone(),
+            "rapid:site"=>s.rapid.entry.site=v.clone(),
+            "rapid:outcome"=>s.rapid.entry.outcome=v.clone(),
+            "rapid:note"=>s.rapid.entry.note=v.clone(),
+            "rapid:save"|"rapid:pending"=>rapid_amend(mut s,r.now,a=="rapid:pending",mut f),
+            _=>()
+        }
+        return
+    }
+    if a.starts_with("rapid:hot:") || a.starts_with("rapid:give:") || a=="rapid:back" {
+        rapid_med_event(mut s,r,mut f)
+    }else if a=="rapid:shock" {rapid_pick(mut s,"electrical","Shock delivered",r.now,mut f)}
+    else if a=="rapid:mark" {rapid_pick(mut s,"more","Mark event / note",r.now,mut f)}
+    else {rapid_pick(mut s,a[6..].clone(),v,r.now,mut f)}
+}
+
+priv fn rapid_editor(mut p:Page,s:Desk){
+    let d=s.rapid.entry
+    heading(mut p,"Edit #${s.rapid.target}")
+    paragraph(mut p,d.choice,false)
+    full(mut p,"Keep draft and return to controls","rapid:hide",0)
+    field(mut p,"Performed by",d.actor,"rapid:actor",[])
+    if d.group=="rhythm" || d.group=="electrical" {
+        field(mut p,"Rhythm",d.rhythm,"rapid:r",["","VF","Pulseless VT","PEA","Asystole","Atrial fibrillation with RVR","Atrial flutter",
+            "Regular narrow-complex tachycardia","Monomorphic VT","Monomorphic VT with pulse","Polymorphic VT","Bradycardia","Sinus rhythm","Other","Unknown"])
+        field(mut p,"Pulse",d.pulse,"rapid:p",["","Present","Absent","Uncertain"])
+    }
+    if d.group=="electrical" {
+        if d.choice=="Pacing started" {field(mut p,"Pacing current · mA",d.current,"rapid:ma",[])}
+        else {field(mut p,"Energy delivered · J",d.energy,"rapid:j",[])}
+    }
+    if d.group=="access" || d.group=="airway"{field(mut p,"Site / device",d.site,"rapid:site",[])}
+    field(mut p,"Result / response",d.outcome,"rapid:outcome",[])
+    field(mut p,"Details",d.note,"rapid:note",[])
+    pair(mut p,"Keep pending","rapid:pending","Save reviewed","rapid:save")
+    full(mut p,if s.rapid.cancel{"Confirm discard"}else{"Discard changes"},"rapid:cancel",3)
+}

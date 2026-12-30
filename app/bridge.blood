@@ -17,9 +17,13 @@ priv fn dispatch(data:str)->str {
     if !safe(s){return ""}
     if s.c.events.len()>=10000 && !r.act.is_empty() && !r.act.starts_with("go:") &&
         r.act!="switch" && !r.act.starts_with("confirm:drop:") && !r.act.starts_with("confirm:restore:") &&
-        r.act!="source" && r.act!="confirm:new" && r.act!="backup" && r.act!="pdf" && r.act!="report" {
+        r.act!="archive:export" && !r.act.starts_with("hand:") && r.act!="source" && r.act!="confirm:new" && r.act!="backup" && r.act!="pdf" && r.act!="report" {
         p.f.notice="Record limit reached. Export this case."
     }else{change(mut s,r,mut p.f)}
+    if s.screen!="Library" || s.section!="Facilities" {
+        s.guide.latitude=""
+        s.guide.longitude=""
+    }
     if !safe(s) {
         s=std.json.decode<Desk>(r.state) ?? return ""
         p.f.notice="Invalid entry. Previous state retained."

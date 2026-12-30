@@ -34,6 +34,7 @@ priv fn draft_names(s:Desk)->Vec<str>{
     for d in s.sheets.drafts {
         if recorded_fields(d)>0 && !out.contains(d.area) {out.push(d.area.clone())}
     }
+    if has_rapid(s){out.push("Resuscitation")}
     if has_exam_draft(s){out.push("Workup")}
     if has_assessment(s){out.push("Scores")}
     if !s.handoff.is_empty() || has_care(s){out.push("Handoff")}
@@ -109,6 +110,7 @@ priv fn record_event(mut s:Desk,r:Request,mut f:Frame){
         active.archives=[]
         active.archived_forms=[]
         active.guide=Guide{}
+        active.directory.provider=""
         active.favorites=[]
         active.med.pins=[]
         let data=std.json.encode(CaseFile{format:"blood-workstation-drafts",version:1,workspace:move active})
@@ -160,6 +162,7 @@ priv fn handover(mut p:Page,s:Desk) {
         full(mut p,"Review    ·    ${pending.len()} pending    /    ${drafts.len()} drafts","reviewWork",3)
     }
     if !pending.is_empty() {full(mut p,"Filter pending in Timeline","pending",0)}
+    pair(mut p,"Clinical problem","care:new:5","Management plan","care:new:6")
     pair(mut p,"Narrative","care:new:3","Disposition","care:new:4")
     pair(mut p,"Reassessment","care:new:1","Investigations","care:new:2")
     if has_care(s){full(mut p,"Continue documentation","care:resume",0)}
@@ -178,6 +181,10 @@ priv fn handover(mut p:Page,s:Desk) {
 
 priv fn trends(mut p:Page,s:Desk){
     let all=chart.effective(s.c)
+    let labels=chart_labels()
+    let i=if s.metric<labels.len(){s.metric}else{0}
+    field(mut p,"Trend by measurement",labels[i],"trend:show",labels)
+    if i>0 {plot_history(mut p,all,i);return}
     metrics(mut p,all)
     paragraph(mut p,"Trends follow observation order. Each plot uses its own scale. Gaps in the table mean no reading was recorded.",true)
     let cols:Vec<str>=["UTC","HR","BP","SpO₂","RR","EtCO₂"]

@@ -79,3 +79,49 @@ test "v59 backup with no started timer can still be viewed" {
     assert has_content(c)
     assert !run_timing(c, 6000).started
 }
+
+test "legacy vital drafts, notes and roster stay separate from recorded observations" {
+    let raw = fictional().replace("\"Weight (kg)\":\"73\"", "\"Weight (kg)\":\"73\",\"Weight basis\":\"Measured\"")
+    raw = raw.replace("\"SpO2 (%)\":\"97\"", "\"SpO2 (%)\":\"97\",\"Blood pressure (mm Hg)\":\"126 / 84\",\"ETCO2 (mm Hg)\":36,\"Linked records\":[\"a\"]")
+    let c = import_v59(raw) ?? Chart {}
+    let drafts = v59_drafts(c)
+    assert c.crew.len() == 1 && c.crew[0] == "AB"
+    assert c.events[2].link == 2
+    assert c.events[2].vitals.sbp == "126" && c.events[2].vitals.dbp == "84"
+    assert c.events[2].vitals.etco2 == "36"
+    assert drafts.vit.spo2 == "32" && drafts.weight_basis == "Measured"
+    assert drafts.narrative.contains("unreviewed") && !handoff(c).contains("unreviewed")
+    assert !handoff(c).contains("32%")
+    c.weight = "75"
+    assert v59_drafts(c).weight_basis == "Unknown"
+}
+
+test "blank historical medication snapshots never inherit the new run weight" {
+    let raw = fictional().replace("\"type\":\"Note\"", "\"type\":\"Medication\"")
+    let c = import_v59(raw) ?? Chart {}
+    assert c.events.len() == 8 && c.events[1].pending && c.events[1].structured.is_empty()
+    assert c.events[1].detail.contains("Initial")
+}
+
+test "incompatible linked records fail before replacing the current encounter" {
+    let raw = fictional().replace("\"Clinical note\":\"Initial\"", "\"Linked records\":[\"t1\"]")
+    assert import_v59(raw).is_some()
+    assert import_v59(raw.replace("[\"t1\"]", "[\"unknown\"]")).is_none()
+    assert import_v59(raw.replace("[\"t1\"]", "[\"c1\"]")).is_none()
+    assert import_v59(raw.replace("[\"t1\"]", "\"t1\"")).is_none()
+}
+
+test "worksheet revisions retain the linked values through void and undo" {
+    let raw = r#"{"format":"resus-record-backup","version":1,"createdAt":5000,"state":{"run":{},"team":[],"events":[
+        {"id":"s","t":100,"type":"Treatment worksheet","data":{"Worksheet":"Note","Linked records":["v"]}},
+        {"id":"v","t":200,"type":"Vitals","data":{"Heart rate (beats/min)":"81"}},
+        {"id":"c","t":300,"type":"Correction","data":{"Reason":"Recheck"},"target":"s","replacement":{"Worksheet":"Note","Linked records":["v"],"Note title":"Updated"},"correctedTime":105},
+        {"id":"gone","t":400,"type":"Correction","data":{},"target":"s","voided":true}
+    ]}}"#
+    let c = import_v59(raw) ?? Chart {}
+    assert c.events.len() == 4 && lookup(c,1).is_none()
+    assert undo(mut c,6000)
+    let event = lookup(c,1) ?? Event {}
+    assert event.t == 105 && event.link == 2 && event.structured.contains("Updated")
+    assert restore(backup(c)) == .Some(c.clone())
+}

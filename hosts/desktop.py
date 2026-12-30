@@ -16,15 +16,15 @@ import sys
 import time
 
 from PySide6.QtCore import (
-    QEvent, QIODevice, QLockFile, QMarginsF, QPointF, QRectF, QSaveFile,
+    QDateTime, QUrl, QEvent, QIODevice, QLockFile, QMarginsF, QPointF, QRectF, QSaveFile,
     QStandardPaths, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (
-    QColor, QFont, QFontDatabase, QFontMetricsF, QLinearGradient, QPageLayout,
+    QDesktopServices, QIcon, QPixmap, QColor, QFont, QFontDatabase, QFontMetricsF, QLinearGradient, QPageLayout,
     QPageSize, QPainter, QPainterPath, QPalette, QPdfWriter, QPen, QPolygonF, QTextDocument,
 )
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QInputDialog, QMainWindow, QMessageBox,
+    QDialog, QDialogButtonBox, QDateTimeEdit, QVBoxLayout, QApplication, QFileDialog, QInputDialog, QMainWindow, QMessageBox,
     QScrollArea, QScroller, QWidget,
 )
 
@@ -93,7 +93,7 @@ def save_file(path, content, pdf=False):
 
 def write_pdf(target, content):
     writer = QPdfWriter(target)
-    writer.setTitle("Clinical Workstation • Fictional case")
+    writer.setTitle("Blood • Fictional case")
     writer.setPageSize(QPageSize(QPageSize.PageSizeId.Letter))
     writer.setPageMargins(QMarginsF(16, 17, 16, 17), QPageLayout.Unit.Millimeter)
     doc = QTextDocument()
@@ -154,7 +154,13 @@ class Session:
         result.update(keep)
         if self.state != result["state"]:
             if self.path:
-                save_file(self.path, result["state"])
+                raw = result["state"]
+                if '"latitude"' in raw:
+                    disk = json.loads(raw)
+                    if disk.get("guide", {}).get("latitude") or disk.get("guide", {}).get("longitude"):
+                        disk["guide"]["latitude"] = disk["guide"]["longitude"] = ""
+                        raw = json.dumps(disk, ensure_ascii=False, separators=(",", ":"))
+                save_file(self.path, raw)
             self.state = result["state"]
         # Stop carrying potentially large packs (especially the ICD index)
         # once the active page no longer requests one.
@@ -256,6 +262,11 @@ def plot(p, box, samples, color):
     p.drawEllipse(QPointF(x, y), 4, 4)
 
 
+@lru_cache(maxsize=1)
+def blood_mark():
+    return QPixmap(str(Path(__file__).with_name("blood-192.png")))
+
+
 def paint_node(p, n, hovered=False, focus=False):
     b = rect(n)
     x, y, w, h = b.getRect()
@@ -268,10 +279,28 @@ def paint_node(p, n, hovered=False, focus=False):
         rounded(p, b, fill, n.get("size", 0))
     elif kind == "line":
         p.fillRect(b, QColor(fill or fg or BORDER))
+    elif kind == "status":
+        label(p, b, "Settings", fg, 13, 650, True)
+    elif kind == "brand":
+        p.save()
+        clip = QPainterPath()
+        clip.addRoundedRect(b, 12, 12)
+        p.setClipPath(clip)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.drawPixmap(b.toRect(), blood_mark())
+        p.restore()
     elif kind == "dot":
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(fill or fg or MUTED))
         p.drawEllipse(b)
+    elif kind == "series":
+        pts = n["points"]
+        data = [QPointF(x + w * a, y + h * (1-b)) for a, b in zip(pts[::2], pts[1::2])]
+        p.setPen(QPen(QColor(fg), 2.5))
+        p.drawPolyline(QPolygonF(data))
+        p.setBrush(QColor(fg))
+        for point in data:
+            p.drawEllipse(point, 2.5, 2.5)
     elif kind == "poly":
         outline = "#139A88" if hovered or focus else fg
         p.setPen(QPen(QColor(outline), 3 if hovered or focus else 1.5,
@@ -352,7 +381,7 @@ class Canvas(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
-        self.setAccessibleName("Clinical Workstation training workspace")
+        self.setAccessibleName("Blood simulation")
 
     def show_frame(self, frame, width, height):
         prev = self.nodes[self.focused].get("act") if self.focused >= 0 else None
@@ -488,7 +517,7 @@ class Window(QMainWindow):
         self.session = session
         self.busy = False
         self.ready = False
-        self.setWindowTitle("Clinical Workstation · Blood  |  Fictional cases only")
+        self.setWindowTitle("Blood  |  Fictional cases only")
         self.setMinimumSize(380, 360)
         self.resize(width, height)
         self.canvas = Canvas()
@@ -585,6 +614,46 @@ class Window(QMainWindow):
         try:
             action, value, index = node["act"], "", 0
             text, title = node.get("text", ""), node.get("sub", "")
+            if action == "retimeUTC":
+                dlg = QDialog(self)
+                dlg.setWindowTitle("Correct timestamp · UTC")
+                layout = QVBoxLayout(dlg)
+                stamp = QDateTimeEdit(dlg)
+                stamp.setTimeSpec(Qt.TimeSpec.UTC)
+                stamp.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
+                stamp.setDateTime(QDateTime.fromMSecsSinceEpoch(int(title), Qt.TimeSpec.UTC))
+                stamp.setCalendarPopup(True)
+                buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+                buttons.accepted.connect(dlg.accept)
+                buttons.rejected.connect(dlg.reject)
+                layout.addWidget(stamp)
+                layout.addWidget(buttons)
+                if dlg.exec():
+                    self.render(action, str(stamp.dateTime().toMSecsSinceEpoch()))
+                return
+            if action in ("dir:locate", "guide:note"):
+                QMessageBox.information(self, "Blood", "This feature is in the web edition. You can enter coordinates manually on desktop.")
+                return
+            if action == "device":
+                directory = str(self.session.path.parent) if self.session.path else "Temporary demo"
+                QMessageBox.information(self, "Blood", "Fictional encounters only.\n\nStorage location\n" + directory +
+                    "\n\nUse Cases to import or export a workspace. Open a protocol to select a local PDF.")
+                return
+            if action == "guide:url":
+                url = QUrl(title)
+                if url.isValid() and url.scheme()=="https" and not url.userInfo() and url.host() in (
+                        "media.southernnevadahealthdistrict.org", "www.southernnevadahealthdistrict.org",
+                        "www.globalmedicalresponse.com", "www.lvrhn.com", "www.ncbi.nlm.nih.gov"):
+                    QDesktopServices.openUrl(url)
+                return
+            if action == "guide:pdf":
+                filename, _ = QFileDialog.getOpenFileName(self, "Open local SNHD manual", "", "PDF (*.pdf)")
+                if filename:
+                    url = QUrl.fromLocalFile(filename)
+                    if title.isdigit():
+                        url.setFragment("page=" + title)
+                    QDesktopServices.openUrl(url)
+                return
             if action.startswith("confirm:") or action == "import":
                 warning = ""
                 if action in ("confirm:new", "confirm:demo", "import") or action.startswith("confirm:restore:"):
@@ -637,7 +706,10 @@ def main():
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication([sys.argv[0]])
     app.setOrganizationName("WorkstationBlood")
+    # Keep the old storage identifier so previously saved sessions still open.
     app.setApplicationName("ClinicalWorkstationBlood")
+    app.setApplicationDisplayName("Blood")
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("blood-192.png"))))
     try:
         data_dir = None
         if not (args.demo or args.snapshot):
@@ -655,7 +727,7 @@ def main():
         if args.snapshot or app.platformName() == "offscreen":
             print(exc, file=sys.stderr)
         else:
-            QMessageBox.critical(None, "Clinical Workstation could not start", str(exc))
+            QMessageBox.critical(None, "Blood could not start", str(exc))
         return 1
 
 

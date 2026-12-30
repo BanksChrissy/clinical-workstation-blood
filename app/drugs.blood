@@ -183,7 +183,10 @@ priv fn drug_form(mut p:Page,s:Desk) {
     }
     med_volume(mut p,m)
     drug_commit_controls(mut p,s,drug_draft(s))
-    med_totals(mut p,s,m)
+    let identity=med_identity(med_name(m))
+    if identity!="" && m.context!="" && m.status!="Withheld" {
+        paragraph(mut p,bolus_totals(s.c,identity,m.context),true)
+    }
     med_links(mut p,med_name(m))
 }
 
@@ -223,15 +226,56 @@ priv fn drug_reference(mut p:Page,s:Desk) {
     paragraph(mut p,"No matching reference.",true)
 }
 
+// v59 recordMedicationCard. A card saves only its identity and weight
+// snapshot. It must never copy a reference amount or imply administration.
+priv fn card_event_key(s:Desk,i:u64)->str {
+    "drug:add:$i:${s.c.opened}:${s.group}:${s.c.weight}:${s.fields[15]}"
+}
+priv fn card_event(mut s:Desk,r:Request,mut f:Frame) {
+    if s.screen!="Medication" || s.med.quick || !s.fields[32].is_empty() || has_med_draft(s){return}
+    let names=calc.meds()
+    let parts=r.act.split(":")
+    if parts.len()<3{return}
+    let i=std.num.parse_u64(parts[2]) ?? return
+    if i>names.len() || !med_ready(s) || card_event_key(s,i)!=r.act {
+        f.notice="Check the current weight and basis first."
+        return
+    }
+    let name=if i==names.len(){"Other"}else{names[i].clone()}
+    for e in chart.effective(s.c) {
+        if e.kind!="Medication" || e.entered>r.now || r.now-e.entered>=700 || !has_med(e){continue}
+        let old=std.json.decode<MedRecord>(e.structured) ?? continue
+        if old.drug==name && old.status=="" {f.notice="Already added · #${e.id}";return}
+    }
+    let draft=blank(s.c.opened)
+    draft.c.weight=s.c.weight.clone()
+    draft.c.recorder=s.c.recorder.clone()
+    draft.group=s.group.clone()
+    draft.fields[15]=s.fields[15].clone()
+    draft.fields[32]=name.clone()
+    draft.med.evidence="Original entry · medication library card"
+    let note=drug_draft(draft)
+    if note.error!="" || !note.pending {f.notice="Check the weight and basis.";return}
+    let id=chart.record_at(mut s.c,r.now,r.now,"Medication",note.label,note.detail,true)
+    if id==0 {f.notice="Medication event could not be saved.";return}
+    s.c.events[id-1].structured=std.json.encode(med_record(draft))
+    s.med.receipt=id
+    f.notice="Pending event #$id · open in Timeline to finish"
+}
+
 priv fn drug_index(mut p:Page,s:Desk) {
     let names=calc.meds()
     field(mut p,"Find by name, indication or route",s.query,"query",[])
     pair(mut p,"Other drug / fluid","drug:other","Calculator","go:Calculator")
     if s.query=="" {
         pair(mut p,"Quick entry","drug:quick","Drug policy","agency:medication")
-        if chart.lookup(s.c,s.med.receipt) is .Some(e) {
-            row(mut p,e.label,if e.pending {"Finish details in timeline"}else{"View in timeline"},"open:${e.id}")
-        }
+    }
+    let enabled=med_ready(s)
+    if chart.lookup(s.c,s.med.receipt) is .Some(e) {
+        row(mut p,e.label,if e.pending {"Finish details in timeline"}else{"View in timeline"},"open:${e.id}")
+    }else{
+        let desc=if enabled {"Add event logs a pending entry only."}else{"Enter weight and basis to enable Add event."}
+        row(mut p,"No administration assumed",desc,"")
     }
     let filtered:Vec<u64>=[]
     for pin in s.med.pins {
@@ -245,22 +289,40 @@ priv fn drug_index(mut p:Page,s:Desk) {
             filtered.push(i)
         }
     }
+    if matches("other drug medication fluid custom unnamed",s.query) {filtered.push(names.len())}
     heading(mut p,"Medication cards  /  ${filtered.len()}")
     if filtered.is_empty() {paragraph(mut p,"No matching cards. Try another name or add a custom entry.",true)}
     let left=p.x
     let width=p.w
     let n:u64=if width>=1000 {3}else if width>=664 {2}else{1}
     let w=(width+10)/n-10
-    let mode=if s.group=="Unspecified" {"Select patient group"}else{s.group.clone()}
-    for j in 0..filtered.len() {
+    let bottom=p.y
+    let start=p.y
+    for j in 0..filtered.len(){
         let i=filtered[j]
         let x=left+(j%n)*(w+10)
-        let y=p.y
-        let label=if s.med.pins.contains(names[i]) {"Pinned"}else if i<9 {"0${i+1}"}else{"${i+1}"}
-        p.f.nodes.push(Node{k:"row",x,y,w,h:64,text:names[i].clone(),sub:"$label   /   $mode",
-            act:"drug:pick:$i",fill:"#FFFFFF"})
-        if (j+1)%n==0 || j+1==filtered.len() {p.y+=74}
+        let title=if i==names.len(){"Other medication / fluid"}else{names[i].clone()}
+        let pinned=s.med.pins.contains(title)
+        let name=if pinned{"★  $title"}else{title.clone()}
+        let act=if i==names.len(){"drug:other"}else{"drug:pick:$i"}
+        let idx=p.f.nodes.len()
+        p.f.nodes.push(Node{k:"box",x,y:start,w,h:1,size:10,text:title.clone(),fill:"#FFFFFF",act:""})
+        p.x=x+12
+        p.w=w-24
+        p.y=start+10
+        paragraph(mut p,name,false)
+        let top=p.y
+        let half=(w-32)/2
+        button(mut p,x+12,top,half,if i==names.len(){"Enter details"}else{"Open card"},act,0)
+        button(mut p,x+20+half,top,half,"+ Add event",if enabled{card_event_key(s,i)}else{""},if enabled{1}else{0})
+        p.y+=56
+        p.f.nodes[idx].h=p.y-start
+        bottom=std.num.max(bottom,p.y+10)
+        if (j+1)%n==0 {start=bottom}
     }
+    p.x=left
+    p.w=width
+    p.y=bottom
 }
 
 priv fn drugs(mut p:Page,s:Desk) {
@@ -358,6 +420,7 @@ priv fn drug_review(mut s:Desk,r:Request,mut f:Frame) {
 }
 
 priv fn drug_event(mut s:Desk,r:Request,mut f:Frame) {
+    if r.act.starts_with("drug:add:"){card_event(mut s,r,mut f);return}
     if r.act=="drug:edit" {med_open(mut s,mut f);return}
     if r.act=="drug:quick" {
         if has_med_draft(s) {f.notice="Finish the existing draft first.";navigate(mut s,"Medication",mut f);return}

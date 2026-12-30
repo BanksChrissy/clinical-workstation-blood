@@ -7,6 +7,81 @@ priv struct Directory {
     area:str="Las Vegas area"
     category:str="All sites"
     selected:u64=0
+    specialty:str="All specialties"
+    provider:str="All levels"
+}
+
+priv fn facility_tags()->Vec<str> {
+    ["All specialties","Stroke","LVO","STEMI/PCI","Peds","Trauma","L&D","Burn","Helipad","Remote ED","Mental health","Public intoxication"]
+}
+priv fn facility_match(view:Directory,d:Document)->bool{
+    if (view.category=="Hospitals" && d.category!="hospital") ||
+        (view.category=="Alternates" && d.category!="alternate") {return false}
+    view.specialty=="All specialties" || d.labels.contains(view.specialty)
+}
+
+// Same great-circle distance and Earth radius as county-tools.mjs. Location
+// is optional, scoped to this directory, and never a destination suggestion.
+priv fn coordinate(input:str,limit:f64)->Option<f64>{
+    let v=input.trim()
+    let unsigned=if v.starts_with("-"){v[1..].clone()}else{v.clone()}
+    if !med_decimal(unsigned,true){return .None}
+    let n=std.num.parse_f64(v) ?? return .None
+    if !std.f64.is_finite(n) || n>limit || n < -limit {return .None}
+    .Some(n)
+}
+
+priv fn guide_position(g:Guide)->Option<(f64,f64)>{
+    let lat=coordinate(g.latitude,90.0) ?? return .None
+    let lng=coordinate(g.longitude,180.0) ?? return .None
+    .Some((lat,lng))
+}
+
+priv fn distance_miles(pos:(f64,f64),d:Document)->Option<f64>{
+    if d.lat==0.0 || d.lng==0.0 || !std.f64.is_finite(d.lat) || !std.f64.is_finite(d.lng) {return .None}
+    let rad=0.017453292519943295
+    let dy=std.f64.sin((pos.0-d.lat)*rad/2.0)
+    let dx=std.f64.sin((pos.1-d.lng)*rad/2.0)
+    let h=dy*dy+std.f64.cos(pos.0*rad)*std.f64.cos(d.lat*rad)*dx*dx
+    .Some(7917.52*std.f64.asin(std.f64.sqrt(std.num.clamp(h,0.0,1.0))))
+}
+
+priv fn distance_caption(g:Guide,d:Document)->str{
+    let pos=guide_position(g) ?? return d.sub.clone()
+    let miles=distance_miles(pos,d) ?? return "No coordinates   /   ${d.sub}"
+    "≈ ${std.text.fmt_f64_fixed(miles,1)} mi   /   ${d.sub}"
+}
+
+priv fn site_order(g:Guide,docs:Vec<Document>)->Vec<u64>{
+    let pos=guide_position(g) ?? return []
+    let rows:Vec<(u64,u64)>=[]
+    for i in 0..docs.len(){
+        let miles=distance_miles(pos,docs[i]) ?? 99999.0
+        rows.push(((miles*1000000.0).to_u64(),i))
+    }
+    rows.sort_by {a,b=> if a.0==b.0 {a.1.cmp(b.1)} else {a.0.cmp(b.0)}}
+    let order:Vec<u64>=[]
+    for row in rows {order.push(row.1)}
+    order
+}
+
+priv fn position_controls(mut p:Page,g:Guide){
+    let located=guide_position(g).is_some()
+    let any=!g.latitude.is_empty() || !g.longitude.is_empty()
+    if any || g.manual {
+        let half=(p.w-10)/2
+        let y=p.y
+        let x=p.x
+        field_at(mut p,x,y,half,"Latitude",g.latitude,"dir:lat",[])
+        field_at(mut p,x+half+10,y,half,"Longitude",g.longitude,"dir:lng",[])
+        p.y+=72
+        pair(mut p,"Clear location","dir:clear","Locate once","dir:locate")
+        if located {
+            paragraph(mut p,"Sorted by approximate straight-line miles. No routing, time estimate or destination selection.",true)
+        }else if any {paragraph(mut p,"Enter latitude –90 to 90 and longitude –180 to 180. Use a minus sign for west.",true)}
+    }else{
+        pair(mut p,"Enter coordinates","dir:manual","Locate once","dir:locate")
+    }
 }
 
 priv struct SitePin {
@@ -23,11 +98,30 @@ priv fn directory_event(mut s:Desk,r:Request,mut f:Frame) {
         s.item=0
         s.offset=0
         s.query=""
-        s.directory=Directory{}
+        s.directory=Directory{provider:s.directory.provider.clone()}
+        s.guide.results=false
+        s.guide.trail=[]
+        s.guide.tool=""
         return
     }
     if s.screen!="Library" || s.section!="Facilities" || s.item>0 {return}
-    if r.act=="dir:area" {
+    if r.act=="dir:coordinates" {
+        let values=r.value.split(",")
+        if values.len()!=2 || coordinate(values[0],90.0).is_none() || coordinate(values[1],180.0).is_none() {
+            f.notice="No valid location received."
+            return
+        }
+        s.guide.latitude=values[0].trim()
+        s.guide.longitude=values[1].trim()
+        s.guide.manual=false
+    }else if r.act=="dir:locate" {
+        s.guide.manual=true
+        f.notice="Enter coordinates to sort by distance."
+    }else if r.act=="dir:manual" {s.guide.manual=true}
+    else if r.act=="dir:clear" {s.guide.latitude="";s.guide.longitude="";s.guide.manual=false}
+    else if r.act=="dir:lat" {s.guide.latitude=r.value.trim()}
+    else if r.act=="dir:lng" {s.guide.longitude=r.value.trim()}
+    else if r.act=="dir:area" {
         if r.value=="Las Vegas area" || r.value=="All locations" || r.value=="List only" {
             s.directory.area=r.value.clone()
         }
@@ -35,12 +129,15 @@ priv fn directory_event(mut s:Desk,r:Request,mut f:Frame) {
         if r.value=="All sites" || r.value=="Hospitals" || r.value=="Alternates" {
             s.directory.category=r.value.clone()
         }
+    }else if r.act=="dir:tag" && facility_tags().contains(r.value) {
+        s.directory.specialty=r.value.clone()
     }else if r.act.starts_with("dir:pin:") {
         let i=std.num.parse_u64(r.act[8..]) ?? return
         s.directory.selected=if s.directory.selected==i {0}else{i}
         return
     }
     s.directory.selected=0
+    s.offset=0
 }
 
 // Group overlapping screen markers. Keep each original document ID, including
@@ -71,13 +168,11 @@ priv fn directory(mut p:Page,s:Desk,docs:Vec<Document>) {
     let y=p.y
     let half=(width-10)/2
     field_at(mut p,left,y,half,"Facility map",view.area,"dir:area",["Las Vegas area","All locations","List only"])
-    if view.area=="List only" {
-        text(mut p,left+half+16,y,half-6,64,"Map hidden",13,600,"#4D6577")
-        p.y+=72
-        return
-    }
-    field_at(mut p,left+half+10,y,half,"Map filter",view.category,"dir:type",["All sites","Hospitals","Alternates"])
+    field_at(mut p,left+half+10,y,half,"Site type",view.category,"dir:type",["All sites","Hospitals","Alternates"])
     p.y+=72
+    field(mut p,"Specialty",view.specialty,"dir:tag",facility_tags())
+    position_controls(mut p,s.guide)
+    if view.area=="List only" {return}
     let top=p.y
     let w=if compact {width}else{width*56/100}
     let h=std.num.min(w,390)
@@ -102,9 +197,7 @@ priv fn directory(mut p:Page,s:Desk,docs:Vec<Document>) {
     let outside:u64=0
     for i in 0..docs.len() {
         let d=docs[i]
-        if !matches("${d.title} ${d.sub} ${d.tags}",s.query) {continue}
-        if (view.category=="Hospitals" && d.category!="hospital") ||
-            (view.category=="Alternates" && d.category!="alternate") {continue}
+        if !guide_match(d,s.query) || !facility_match(view,d) {continue}
         if !std.f64.is_finite(d.lat) || !std.f64.is_finite(d.lng) || d.lat==0.0 || d.lng==0.0 {
             missing+=1
             continue
@@ -149,12 +242,13 @@ priv fn directory(mut p:Page,s:Desk,docs:Vec<Document>) {
     }else{
         for id in selected {
             let d=docs[id-1]
-            row(mut p,d.title,d.sub,"doc:$id")
+            row(mut p,d.title,distance_caption(s.guide,d),"doc:$id")
         }
     }
     if outside>0 {paragraph(mut p,"$outside outside this view. Choose All locations to include them.",true)}
     if missing>0 {paragraph(mut p,"$missing without coordinates remain in the list.",true)}
     paragraph(mut p,"Directory snapshot only. Verify availability, diversion and eligibility through official channels.",true)
+    paragraph(mut p,"Approximate locations · © OpenStreetMap contributors, GeoNames and other directory sources. See site details.",true)
     p.x=left
     p.w=width
     p.y=std.num.max(bottom,p.y)+6

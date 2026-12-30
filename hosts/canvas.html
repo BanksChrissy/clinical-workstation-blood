@@ -2,8 +2,14 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>Clinical Workstation · Blood simulation</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="application-name" content="Blood">
+<meta name="apple-mobile-web-app-title" content="Blood">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#0b1d2b">
+<title>Blood</title>
 <style>
   body { margin:0; background:#f1f5f7; color:#142f40; font:16px system-ui; }
   canvas { position:fixed; inset:0; margin:auto; touch-action:pan-y pinch-zoom; }
@@ -22,6 +28,14 @@
   dialog form { display:flex; flex-direction:column; max-height:calc(88dvh - 36px); }
   .actions { display:flex; justify-content:space-between; gap:8px; }
   .actions button { flex:1 1 auto; padding:12px 9px; font-weight:600; }
+  #device h2 {margin-top:0}
+  #device {overflow:auto}
+  #panel {display:grid;gap:10px;padding-bottom:14px}
+  #panel input { display:block; width:100%; margin:6px 0; padding:10px; border:1px solid #8da4b0; color:inherit; background:transparent; font:inherit; border-radius:8px; }
+  #panel p {margin:0 0 5px;line-height:1.45}
+  #panel button {text-align:left}
+  #panel a {color:inherit}
+  #done {color:white;background:#07685d;width:100%}
   #voice { display:flex; gap:10px; align-items:center; margin:0 0 16px; }
   #voiceHint { flex:1; font-size:.84rem; line-height:1.4; }
   #speech { font-size:.88rem; padding:10px; }
@@ -38,7 +52,8 @@
   @media (max-width:909px) { output {bottom:76px} }
   @media (max-width:550px) { dialog.quick { margin:auto auto 8px; max-height:88dvh; border-radius:18px; } }
 </style>
-<canvas aria-label="Clinical Workstation simulation" tabindex="0">Use a browser with Canvas and WebAssembly support.</canvas>
+<body>
+<canvas aria-label="Blood simulation" tabindex="0">Use a browser with Canvas and WebAssembly support.</canvas>
 <output role="status">Opening the fictional training workspace…</output>
 <dialog>
   <form method="dialog">
@@ -58,9 +73,13 @@
   </form>
 </dialog>
 <input hidden type="file" accept=".json,application/json">
+<input id="manual-input" hidden type="file" accept=".pdf,application/pdf">
+<dialog id="device"><h2></h2><div id="panel"></div><button id="done" type="button">Close</button></dialog>
 <pre></pre>
+<!--PDF-->
 <script>
 /*HOST*/
 start('/*WASM*/','/*ASSETS*/').catch(failure)
 </script>
+</body>
 </html>

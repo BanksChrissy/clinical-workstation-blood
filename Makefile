@@ -68,6 +68,7 @@ test-vm:
 	BLOOD_NO_VERDICT_CACHE=1 blood test --engine vm
 
 test-parity:
+	$(NODE) lib/chart/generate-v59.mjs --check
 	$(NODE) lib/calc/generate-catalog.mjs --check
 	$(NODE) lib/calc/compare.mjs --wasm
 	$(NODE) lib/reason/parity.mjs
@@ -82,8 +83,11 @@ test-flow: wasm
 	$(NODE) tests/flow.mjs
 	$(NODE) tests/medication.mjs
 	$(NODE) tests/recovery.mjs
+	$(NODE) tests/rapid.mjs
+	$(NODE) tests/guide.mjs
+	$(NODE) tests/legacy.mjs
 
 clean:
 	$(RM) build/station.so build/station.dll build/station.dylib build/station.h \
-	      build/station.wasm build/assets.json build/Clinical_Workstation_Blood.html build/overview.png
-	$(RM) build/pages/index.html build/pages/sw.js build/pages/manifest.webmanifest build/pages/icon.svg build/pages/.nojekyll
+	      build/station.wasm build/assets.json build/Clinical_Workstation_Blood.html build/Blood.html build/overview.png
+	$(RM) build/pages/index.html build/pages/sw.js build/pages/manifest.webmanifest build/pages/icon.svg build/pages/.nojekyll build/pages/blood-*.png build/pages/apple-touch-icon.png build/pages/pdf-lib.js

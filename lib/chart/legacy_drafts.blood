@@ -1,0 +1,28 @@
+namespace chart
+
+/// Recover open inputs separately. Draft data is never a clinical observation.
+pub struct V59Drafts {
+    pub weight_basis: str = "Unknown"
+    pub vit: Vitals = Vitals {}
+    pub handoff: str = ""
+    pub narrative: str = ""
+}
+
+pub fn v59_drafts(c: Chart) -> V59Drafts {
+    let result = V59Drafts {}
+    if c.source_v59.is_empty() { return result }
+    let doc = std.json.Doc.parse_with(c.source_v59, std.json.ParseOptions { max_depth: 44 }) ?? return result
+    let state = doc.root().get("state") ?? return result
+    if state.get("run") is .Some(run) {
+        let basis = item(run, "Weight basis")
+        if item(run, "Weight (kg)") == c.weight && !c.weight.is_empty() && (basis == "Measured" || basis == "Estimated") {
+            result.weight_basis = basis.clone()
+        }
+    }
+    if state.get("vitalsDraft") is .Some(data) {
+        if data.is_object() { result.vit = legacy_vitals(data) }
+    }
+    if state.get("handoffDraft") is .Some(h) { result.handoff = h.as_str() ?? "" }
+    if state.get("narrativeDraft") is .Some(n) { result.narrative = n.as_str() ?? "" }
+    result
+}

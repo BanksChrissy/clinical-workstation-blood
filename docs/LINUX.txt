@@ -1,4 +1,4 @@
-CLINICAL WORKSTATION / BLOOD
+BLOOD
 Linux desktop · Fictional training cases only
 
 Use invented cases. Local saves and exports are unencrypted. Keep patient
@@ -23,7 +23,7 @@ with Qt. To install Qt once using Python 3.10–3.13 with venv and pip, run
 To keep cases between launches, choose a writable folder and reuse it.
 For example, the following saves outside the extracted application folder.
 
-    sh launch.sh --data-dir "$HOME/WorkstationTraining"
+    sh launch.sh --data-dir "$HOME/BloodTraining"
 
 On narrow windows, choose More for the full workspace list. Night switches
 the theme. Use Workup for the survey, body map and focused findings.

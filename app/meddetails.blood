@@ -126,34 +126,6 @@ priv fn med_sum(values:Vec<str>)->str {
     "${padded[0..point]}.${padded[point..end]}"
 }
 
-priv fn med_totals(mut p:Page,s:Desk,m:MedRecord) {
-    let name=med_identity(med_name(m))
-    if name=="" || m.context=="" || m.status=="Withheld" {return}
-    let count:u64=0
-    let excluded:u64=0
-    let units:Vec<str>=[]
-    let doses:Vec<Vec<str>>=[]
-    for e in chart.effective(s.c) {
-        if e.kind!="Medication" || e.structured=="" {continue}
-        let item=std.json.decode<MedRecord>(e.structured) ?? continue
-        if item.schema!="med-1" || med_identity(med_name(item))!=name || item.context!=m.context ||
-            item.status!="Administered" || item.delivery!="Bolus" {continue}
-        count+=1
-        if !med_decimal(item.dose,false) || item.unit.contains("/") || !calc.log_units().contains(item.unit) ||
-            !calc.routes().contains(item.route) {excluded+=1;continue}
-        if !units.contains(item.unit) {units.push(item.unit.clone());doses.push([])}
-        for i in 0..units.len() {
-            if units[i]==item.unit {doses[i].push(item.dose.clone())}
-        }
-    }
-    if count==0 {return}
-    let lines:Vec<str>=["$name · $count recorded bolus entries in this context"]
-    for i in 0..units.len() {lines.push("${med_sum(doses[i])} ${units[i]}")}
-    if excluded>0 {lines.push("$excluded incomplete excluded from totals.")}
-    lines.push("Saved Blood records only. Draft changes are excluded.")
-    paragraph(mut p,std.text.join(lines,"\n"),true)
-}
-
 test "only bounded plain decimals are used for exact administration totals" {
     assert med_sum(["0.1","0.2","1.000"])=="1.3"
     assert med_sum([".0003","12.0"])=="12.0003"

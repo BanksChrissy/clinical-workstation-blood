@@ -16,14 +16,22 @@ This library manages a fictional chart in memory. The host supplies epoch millis
 | --- | --- |
 | Export current case as JSON | `clinical-workstation-blood` version 1. One chart, crew, recorded entries, audit history and any retained v59 source. |
 | Export case with drafts | `blood-workstation-drafts` version 1. One active workspace including its chart and local drafts. The [application](../../app/workflow.blood) handles this format. |
+| Export all cases and drafts | `blood-full-workspace` version 1. Includes active and archived cases and drafts. |
 | Export retained v59 source | The original imported JSON, without subsequent Blood edits. |
 
-Neither export of a Blood case includes the local archive. Both have a 25 MiB limit. A chart supports up to 10,000 audit rows and 20 crew names. `backup` returns an empty string on validation or size failure. `restore` returns `None` for invalid or unsupported chart envelopes. Preserve the previous checkpoint until the replacement succeeds.
+Single-case exports exclude the archive. All three Blood backup options have a 25 MiB limit. A chart supports up to 10,000 audit rows and 20 crew names. `backup` returns an empty string on validation or size failure. `restore` returns `None` for invalid or unsupported chart envelopes. Preserve the previous checkpoint until the replacement succeeds.
 
 ## Importing v59
 
 `import_v59(text)` accepts the editable `resus-record-backup` version 1 envelope. The input and resulting Blood chart backup must each fit within 25 MiB. Since the backup includes the original source, even a smaller input can exceed the output limit. Conversion is all-or-nothing. Invalid measurements, unsupported vital sets, duplicate IDs, forward corrections and oversized fields can reject a case.
 
-Run name, mode, weight, recorder, combined history, precipitating symptoms, event order, corrected times, voids and recognized vital measurements transfer to the chart. Other events become labeled text, with nested values retained as JSON text. Imported medication records require review. The importer does not rebuild editable v59 worksheets, team rosters, drafts, settings or relationships. The original data remains in `Chart.source_v59` and can be exported from Cases.
+The chart preserves recorded values, event order, corrected times, voids, recorder labels and the original v59 file. Run details include the weight and explicit weight basis when available. The crew picker accepts the first 20 unique names of up to 160 bytes. The original team, including colors, remains in the retained JSON.
+
+- All 22 treatment and 15 operations worksheet types have field-name mappings. Compatible records reopen in the Blood editor with scalar fields, up to 40 repeated rows and up to 40 links. A live schema check guards against applying a correction after field labels change. Unsupported forms and larger series remain available as text and in the source.
+- Medication records with usable historical weight snapshots reopen in the medication editor. A missing group remains unspecified. The importer never substitutes the current case weight for a missing event snapshot. Such records stay in text form for review. The original metadata for presets and calculations remains in the source.
+- Recorded history and narrative values have structured editors. Vitals support separate pressure readings and legacy combined pressure pairs. The importer validates linked identifiers against original events and translates them to local IDs. The first prior source is available from the timeline. Worksheet links also retain forward references.
+- New vital sets in progress, narrative drafts and handoff wording reopen as separate drafts. The clinical report excludes them. Other v59 drafts, settings, unsupported fields and form-specific metadata remain in the retained source. Use **Export retained v59 source** to recover the original file.
+
+`node lib/chart/generate-v59.mjs --check` verifies worksheet import labels against the snapshot. After building WebAssembly and the collections, `node tests/legacy.mjs` exercises the import bridge with the v59 exporter and Blood editors.
 
 Run `make test-native` and `make test-vm` from the repository root with Blood 0.0.26. See [BUILD.md](../../BUILD.md) for end-to-end tests.

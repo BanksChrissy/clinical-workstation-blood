@@ -15,18 +15,20 @@ priv struct Care {
     prior:str=""
 }
 
-priv fn care_kinds()->Vec<str>{["Patient history","Reassessment","Diagnostic","Narrative","Disposition"]}
+priv fn care_kinds()->Vec<str>{["Patient history","Reassessment","Diagnostic","Narrative","Disposition","Clinical problem","Management plan"]}
 priv fn care_labels(id:u64)->Vec<str>{
     match id {
         0=>["Onset and events","Provocation or relief","Quality","Region or radiation","Severity","Time course","Associated findings","Last oral intake","Other history"],
         1=>["Change from prior assessment","Current concerns","Interventions since last assessment","Observed response","Remaining concerns","Next review"],
         2=>["Investigation","Stage","Result and units","Acquisition time","Reviewed by","Follow-up"],
         3=>["Narrative","Information source","Limitations"],
+        5=>["Problem","Status","Evidence for","Evidence against","Uncertainty or alternatives","Next review"],
+        6=>["Plan","Goal","Actions","Contingencies","Responsible team member","Reassessment interval"],
         _=>["Disposition","Destination","Receiving service","Handoff time","Received by","Transfer notes","Follow-up"]
     }
 }
 priv fn valid_care_entry(d:CareEntry)->bool{
-    d.schema=="care-v1" && d.id<5 && d.values.len()==care_labels(d.id).len()
+    d.schema=="care-v1" && d.id<7 && d.values.len()==care_labels(d.id).len()
 }
 priv fn care_valid(c:Care)->bool{c.tab<=3 && ((c.current.values.is_empty() && c.tab!=3) || valid_care_entry(c.current))}
 priv fn has_care(s:Desk)->bool{s.care.event>0 || exam_any(s.care.current.values)}
@@ -42,6 +44,7 @@ priv fn care_page(mut p:Page,s:Desk){
     heading(mut p,care_kinds()[d.id])
     for i in 0..names.len(){
         let choices:Vec<str> = if d.id==2 && i==1 {["","Requested","Collected","Result available","Reviewed","Canceled"]}
+        else if d.id==5 && i==1 {["","Suspected","Active","Resolved","Ruled out","Uncertain"]}
         else if d.id==4 && i==0 {["","Transport","Transfer","Refusal","Released","Other"]}else{[]}
         field(mut p,names[i],d.values[i],"care:value:$i",choices)
     }
@@ -76,7 +79,7 @@ priv fn care_event(mut s:Desk,r:Request,mut f:Frame){
             s.care.prior=e.structured.clone()
         }else if a.starts_with("care:new:") {
             let i=std.num.parse_u64(a[9..]) ?? return
-            if i>=5{return}
+            if i>=7{return}
             s.care=Care{current:CareEntry{id:i,values:Vec.filled<str>(care_labels(i).len(),"")}}
         }
         if !valid_care_entry(s.care.current){return}
@@ -92,13 +95,14 @@ priv fn care_event(mut s:Desk,r:Request,mut f:Frame){
     }
     if a!="care:pending" && a!="care:save"{return}
     let d=s.care.current
-    if d.values[0].is_empty(){f.notice="Complete the first field.";return}
+    if d.id==0 && !exam_any(d.values){f.notice="Enter at least one history item.";return}
+    if d.id!=0 && d.values[0].is_empty(){f.notice="Complete the first field.";return}
     let labels=care_labels(d.id)
     let parts:Vec<str>=[]
     for j in 0..labels.len(){if !d.values[j].is_empty(){parts.push("${labels[j]} · ${d.values[j]}")}}
     let pending=a=="care:pending" || (d.id==2 && d.values[1]!="Reviewed" && d.values[1]!="Canceled")
     let kind=care_kinds()[d.id]
-    let label=if d.id==2 {d.values[0].clone()}else{kind.clone()}
+    let label=if d.id==2 || d.id==5 || d.id==6 {d.values[0].clone()}else{kind.clone()}
     let desc=std.text.join(parts,"\n")
     let data=std.json.encode(d)
     if desc.len()>65536 || data.len()>131072 {f.notice="Shorten the entry.";return}

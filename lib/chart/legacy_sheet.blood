@@ -1,0 +1,98 @@
+namespace chart
+
+@derive(std.Json)
+priv struct LegacyRowKeys {
+    key: str
+    title: str
+    fields: Vec<str>
+}
+
+@derive(std.Json)
+priv struct LegacyKeys {
+    form: u64
+    fields: Vec<Vec<str>>
+    rows: Vec<LegacyRowKeys>
+}
+
+// The portable v1 worksheet wire format. Keys are validated again by the
+// editor against its live form layout before any correction can be saved.
+@derive(std.Json)
+priv struct MigratedSheet {
+    area: str
+    title: str
+    values: Vec<str> = []
+    extra: Vec<u64> = []
+    links: Vec<u64> = []
+}
+
+@derive(std.Json)
+priv struct MigratedForm {
+    version: u64 = 1
+    form: u64
+    keys: Vec<str> = []
+    draft: MigratedSheet
+    completed: bool
+}
+
+priv fn migrate_form(kind: str, data: std.json.DocNode, links: Vec<u64>) -> str {
+    let area = if kind == "Operations worksheet" { "Operations" } else { "Treatment" }
+    let title = item(data, "Worksheet")
+    let schema = form_keys(area, title) ?? return ""
+    if links.len() > 40 { return "" }
+    let form = MigratedForm { form: schema.form, completed: item(data, "Worksheet status") == "Completed",
+        draft: MigratedSheet { area: move area, title: move title, links: links.clone() } }
+    for pair in schema.fields {
+        form.keys.push("${pair[0]} / ${pair[1]}")
+        form.draft.values.push(item(data, pair[1]))
+    }
+    for i in 0..schema.rows.len() {
+        let row = schema.rows[i]
+        let values = data.get(row.key) ?? continue
+        if !values.is_array() { return "" }
+        let rows = values.elems()
+        let n: u64 = 0
+        while true {
+            let .Some(value) = rows.next(values) else { break }
+            if !value.is_object() || form.draft.extra.len() >= 40 { return "" }
+            n += 1
+            form.draft.extra.push(i)
+            for label in row.fields {
+                form.keys.push("${row.title}  /  $n / $label")
+                form.draft.values.push(item(value, label))
+            }
+        }
+    }
+    let raw = std.json.encode(form)
+    if raw.len() <= 131072 { raw } else { "" }
+}
+
+@derive(std.Json)
+priv struct MigratedCare {
+    schema: str = "care-v1"
+    id: u64
+    values: Vec<str>
+}
+
+priv fn migrate_care(kind: str, data: std.json.DocNode) -> str {
+    if kind == "Narrative" && !item(data,"Narrative").is_empty() {
+        return std.json.encode(MigratedCare { id: 3, values: [
+            item(data, "Narrative"), item(data, "Information source"), item(data, "Limitations")
+        ] })
+    }
+    if kind == "Patient history" {
+        let context: Vec<str> = []
+        for key in ["Presenting concern", "History of present illness", "Relevant medical / surgical history",
+                    "Medications", "Allergies / reactions", "Events preceding complaint", "Baseline function / context",
+                    "History limitations", "Information source"] {
+            let v = item(data,key)
+            if !v.is_empty() { context.push("$key: $v") }
+        }
+        return std.json.encode(MigratedCare { id: 0, values: [
+            item(data, "Onset / progression / provoking or relieving factors"), "",
+            item(data, "Quality / location / radiation / severity"), "", "", "",
+            item(data, "Associated symptoms and pertinent negatives"), item(data, "Last oral intake"),
+            std.text.join(context, "\n")
+        ] })
+    }
+    ""
+}

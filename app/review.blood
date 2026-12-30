@@ -49,7 +49,111 @@ priv fn scores(mut p:Page,s:Desk) {
 }
 
 @derive(std.Json)
-priv struct Document {title:str, sub:str, body:str, tags:str, lat:f64=0.0, lng:f64=0.0, code:str="", category:str=""}
+priv struct GuideLink {
+    label:str
+    caption:str=""
+    url:str=""
+    to:str=""
+    id:u64=0
+    mode:str=""
+}
+
+@derive(std.Json)
+priv struct Document {
+    title:str
+    sub:str
+    body:str
+    tags:str
+    lat:f64=0.0
+    lng:f64=0.0
+    code:str=""
+    category:str=""
+    page:u64=0
+    site_id:str=""
+    specialty:str=""
+    labels:Vec<str>=[]
+    links:Vec<GuideLink>=[]
+}
+
+priv fn protocol_categories()->Vec<str>{
+    ["All categories","Reference","Adult","Pediatric","Operations","Procedures","Formulary"]
+}
+priv fn drug_sources()->Vec<str>{["All cards","SNHD","Other"]}
+priv fn guide_providers()->Vec<str>{["All levels","EMT","AEMT","Paramedic"]}
+priv fn source_button(mut p:Page,label:str,action:str,value:str){
+    full(mut p,label,action,0)
+    let index=p.f.nodes.len()-1
+    p.f.nodes[index].sub=value.clone()
+}
+
+priv fn guide_card(mut p:Page,s:Desk,d:Document){
+    field(mut p,"Guide level · local filter",s.directory.provider,"guide:provider",guide_providers())
+    if s.group!="Adult" && s.group!="Pediatric" {
+        paragraph(mut p,"Select a patient group in Patient to view this card.",true)
+        return
+    }
+    let names=calc.meds()
+    if s.item==0 || s.item>names.len() || names[s.item-1]!=d.title || d.labels.len()!=2 {return}
+    let adult=s.group=="Adult"
+    let rows=d.labels[if adult {0}else{1}].split("\n")
+    let card=calc.card(s.item-1,adult,s.c.weight,s.fields[15])
+    let blocks=card.split("\n\n")
+    paragraph(mut p,"The level filter applies only in this guide. Check scope, indications, routes, restrictions and orders in the full source.",true)
+    if blocks.len()!=rows.len()+1 {paragraph(mut p,"Card format changed. Review the original pathway.",true);return}
+    paragraph(mut p,blocks[0],false)
+    for i in 0..rows.len(){
+        let row=rows[i]
+        let role=s.directory.provider
+        let restricted=(role=="EMT" && row.starts_with("AEMT ")) ||
+           ((role=="EMT" || role=="AEMT") && row.starts_with("Paramedic "))
+        paragraph(mut p,row,true)
+        if restricted {
+            paragraph(mut p,"Outside the selected level · $role",false)
+        }else{
+            let lines=blocks[i+1].split("\n")
+            let body:Vec<str>=[]
+            for j in 1..lines.len(){body.push(lines[j].clone())}
+            paragraph(mut p,std.text.join(body,"\n"),false)
+        }
+    }
+}
+
+priv fn related_docs(mut p:Page,s:Desk,d:Document){
+    if d.page>0 {source_button(mut p,"Open saved PDF   ·   p. ${d.page}","guide:pdf","${d.page}")}
+    if d.page==63 {pair(mut p,"Open RACE","guide:race","Stroke directory","guide:stroke")}
+    else if !d.specialty.is_empty(){full(mut p,"Browse ${d.specialty} facilities","guide:sites:${d.specialty}",1)}
+    else if d.page==134 {full(mut p,"Browse facilities","guide:sites:All specialties",0)}
+    let first=true
+    for i in 0..d.links.len(){
+        let link=d.links[i]
+        if !link.mode.is_empty() && link.mode!=s.group{continue}
+        if link.url.starts_with("https://") {source_button(mut p,"${link.label}   ↗","guide:url",link.url)}
+        else if link.id>0 {
+            if first {heading(mut p,"Related references");first=false}
+            row(mut p,link.label,link.caption,"guide:link:$i")
+        }
+    }
+}
+
+priv fn agency_matches(s:Desk,docs:Vec<Document>)->Vec<u64>{
+    let matches:Vec<u64>=[]
+    let labels:Vec<str>=[]
+    for e in chart.effective(s.c){
+        if sheet_record(e) {
+            let record=std.json.decode<SheetRecord>(e.structured) ?? continue
+            if !labels.contains(record.draft.title){labels.push(record.draft.title.clone())}
+        }else if has_med(e) {
+            let m=std.json.decode<MedRecord>(e.structured) ?? continue
+            if (m.status=="Prepared" || m.status=="Administered") && !labels.contains(med_name(m)) {labels.push(med_name(m))}
+        }
+    }
+    for i in 0..docs.len(){
+        for label in labels {
+            if docs[i].labels.contains(label){matches.push(i);break}
+        }
+    }
+    matches
+}
 
 priv fn sections()->Vec<str> {["Guide","Protocols","Drug cards","Chapters","Diagnostics","Tools","Agency","Facilities","Codes"]}
 
@@ -75,6 +179,7 @@ priv fn codes(mut p:Page,s:Desk,payload:str) {
 priv fn library(mut p:Page,s:Desk,payload:str) {
     field(mut p,"Offline collection  /  v59",s.section,"section",sections())
     if payload.is_empty() {return}
+    if !s.guide.tool.is_empty() {guide_tool_view(mut p,s);return}
     if s.section=="Codes" {
         field(mut p,"Code or description",s.query,"query",[])
         codes(mut p,s,payload)
@@ -84,32 +189,56 @@ priv fn library(mut p:Page,s:Desk,payload:str) {
     if s.section=="Guide"{guide_index(mut p,s,docs);return}
     if s.item>0 && s.item<=docs.len() {
         let d=docs[s.item-1]
-        pair(mut p,"Back to results","doc:0","Log review","reviewDoc")
+        pair(mut p,if s.guide.trail.is_empty(){"Back to results"}else{"Previous page"},"doc:0","Log review","reviewDoc")
         full(mut p,if s.favorites.contains("${s.section}:${s.item}"){"Remove from saved"}else{"Save to field guide"},"guide:pin",0)
         paragraph(mut p,d.title,false)
-        paragraph(mut p,d.sub,true)
-        if s.section=="Drug cards" {
-            if s.group=="Adult" || s.group=="Pediatric" {
-                let names=calc.meds()
-                if s.item<=names.len() && names[s.item-1]==d.title {
-                    paragraph(mut p,calc.card(s.item-1,s.group=="Adult",s.c.weight,s.fields[15]),false)
-                }
-            }else {paragraph(mut p,"Set the patient group in Patient to view this card.",true)}
+        paragraph(mut p,if s.section=="Facilities"{distance_caption(s.guide,d)}else{d.sub.clone()},true)
+        if s.section=="Drug cards"{guide_card(mut p,s,d)}
+        if s.section=="Protocols" && (d.category=="Adult" || d.category=="Pediatric") && d.category!=s.group {
+            paragraph(mut p,"This pathway differs from the current patient group. Reference only.",true)
         }
         if s.section=="Diagnostics" {full(mut p,"Document an investigation","care:new:2",0)}
-        if s.section=="Facilities" {full(mut p,"Use in disposition draft","care:destination",0)}
+        if s.section=="Facilities" {
+            full(mut p,"Use in disposition draft","care:destination",0)
+            if !d.site_id.is_empty(){source_button(mut p,"Local access note","guide:note",d.site_id)}
+        }
         paragraph(mut p,d.body,false)
-        full(mut p,"Back to results","doc:0",0)
+        related_docs(mut p,s,d)
+        full(mut p,if s.guide.trail.is_empty(){"Back to results"}else{"Previous page"},"doc:0",0)
         return
     }
-    if s.section=="Facilities"{directory(mut p,s,docs)}
     field(mut p,"Search ${docs.len()} entries",s.query,"query",[])
-    paragraph(mut p,"Archived study material. Check the original source for currency and restrictions.",true)
+    if s.section=="Facilities"{directory(mut p,s,docs)}
+    if s.section=="Tools" {field(mut p,"Field tools",s.guide.tool,"guide:tool",field_tools())}
+    if s.section=="Protocols" {field(mut p,"Protocol category",s.guide.category,"guide:category",protocol_categories())}
+    if s.section=="Drug cards" {
+        field(mut p,"Source",s.guide.catalog,"guide:catalog",drug_sources())
+        field(mut p,"Guide level · local filter",s.directory.provider,"guide:provider",guide_providers())
+        full(mut p,"Order calculator","go:Calculator",0)
+    }
+    let related:Vec<u64>=[]
+    if s.section=="Agency" {
+        related=agency_matches(s,docs)
+        full(mut p,if s.guide.relevant{"Show all topics"}else{"Related to this case   ·   ${related.len()}"},"guide:relevant",0)
+        paragraph(mut p,"Study links only. Check current agency policy and approvals. Historical and undated sources are identified in each topic.",true)
+    }else if s.section!="Facilities" {
+        paragraph(mut p,"Archived study material. Check the original source for currency and restrictions.",true)
+    }
+    if !s.guide.trail.is_empty(){full(mut p,"Previous page","doc:0",0)}
     let n:u64=0
-    for i in 0..docs.len() {
+    let order:Vec<u64>=if s.section=="Facilities" {site_order(s.guide,docs)}else{[]}
+    for j in 0..docs.len() {
+        let i=if order.is_empty(){j}else{order[j]}
         let d=docs[i]
-        if !matches("${d.title} ${d.sub} ${d.tags}",s.query) {continue}
-        if n>=s.offset && n<s.offset+25 {row(mut p,d.title,d.sub,"doc:${i+1}")}
+        if s.section=="Protocols" && s.guide.category!="All categories" && d.category!=s.guide.category {continue}
+        if s.section=="Drug cards" && s.guide.catalog!="All cards" && d.category!=s.guide.catalog {continue}
+        if s.section=="Facilities" && !facility_match(s.directory,d) {continue}
+        if s.section=="Agency" && s.guide.relevant && !related.contains(i) {continue}
+        if !guide_match(d,s.query){continue}
+        if n>=s.offset && n<s.offset+25 {
+            let caption=if s.section=="Facilities"{distance_caption(s.guide,d)}else{d.sub.clone()}
+            row(mut p,d.title,caption,"doc:${i+1}")
+        }
         n+=1
     }
     if n==0 {paragraph(mut p,"No matches.",true)}
@@ -130,6 +259,10 @@ priv fn reader_event(mut s:Desk,r:Request,mut f:Frame) {
         s.picks=reason.choose(s.picks,i,r.index)
     }else if a=="confirmModel" {s.confirmed=r.index==1}
     else if a=="section" && sections().contains(r.value) {
+        s.guide.trail=[]
+        s.guide.tool=""
+        s.guide.glucose=""
+        s.guide.relevant=false
         s.guide.favorites=false
         s.guide.results=false
         s.section=r.value.clone()

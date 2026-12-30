@@ -1,0 +1,70 @@
+namespace station
+
+// Times are observation stamps. Keep the two glucose units separate and never
+// substitute a previous reading or a numeric value for a missing observation.
+priv fn chart_labels()->Vec<str> {
+    ["Overview","Heart rate · bpm","SpO₂ · %","Systolic · mmHg","Diastolic · mmHg",
+    "Respirations / min","EtCO₂ · mmHg","Temperature · °C","Pain · 0–10",
+    "Glucose · mg/dL","Glucose · mmol/L","MAP · mmHg","Oxygen flow · L/min",
+    "Capillary refill · s","RASS","NIHSS","RACE"]
+}
+priv fn plot_val(v:chart.Vitals,i:u64)->str {
+    match i {
+        1=>v.hr.clone(),2=>v.spo2.clone(),3=>v.sbp.clone(),4=>v.dbp.clone(),5=>v.rr.clone(),
+        6=>v.etco2.clone(),7=>v.temp.clone(),8=>v.pain.clone(),
+        9=>if v.glucose_unit=="mg/dL"{v.glucose.clone()}else{""},
+        10=>if v.glucose_unit=="mmol/L"{v.glucose.clone()}else{""},
+        11=>v.map.clone(),12=>v.flow.clone(),13=>v.refill.clone(),14=>v.rass.clone(),
+        15=>v.nihss.clone(),16=>v.race.clone(),_=>""
+    }
+}
+priv fn plot_history(mut p:Page,all:Vec<chart.Event>,metric:u64){
+    let readings:Vec<f64>=[]
+    let stamps:Vec<u64>=[]
+    let min_index:u64=0
+    let max_index:u64=0
+    let entries:Vec<chart.Event>=[]
+    let labels:Vec<str>=[]
+    for e in all {
+        if e.kind!="Vitals" {continue}
+        let val=plot_val(e.vitals,metric)
+        if val.is_empty(){continue}
+        entries.push(e.clone())
+        let n=std.num.parse_f64(val) ?? continue
+        if !std.f64.is_finite(n){continue}
+        readings.push(n)
+        labels.push(val.clone())
+        stamps.push(e.t)
+        if n<readings[min_index]{min_index=readings.len()-1}
+        if n>readings[max_index]{max_index=readings.len()-1}
+    }
+    let count=readings.len()
+    if count>=2 {
+        let first=stamps[0]
+        let last=stamps[count-1]
+        let hi=readings[max_index]
+        let lo=readings[min_index]
+        let points:Vec<f64>=[]
+        for i in 0..count {
+            let tx=if first==last {0.5}else{(stamps[i]-first).to_f64()/(last-first).to_f64()}
+            let vy=if hi==lo {0.5}else{(readings[i]-lo)/(hi-lo)}
+            points.push(tx)
+            points.push(vy)
+        }
+        let x=p.x
+        let w=p.w
+        let y=p.y
+        box(mut p,x,y,w,193,"#FFFFFF",12)
+        text(mut p,x+14,y+9,w-24,24,"$count readings    /    ${labels[min_index]} – ${labels[max_index]}",15,650,"#18374A")
+        for j in 0..3 {box(mut p,x+16,y+51+48*j,w-32,1,"#DFE9ED",0)}
+        p.f.nodes.push(Node{k:"series",x:x+16,y:y+51,w:w-32,h:96,points:move points,color:"#067767"})
+        text(mut p,x+14,y+158,w/2,24,chart.clock_utc(first),13,550,"#4D6577")
+        text(mut p,x+w-88,y+158,85,24,chart.clock_utc(last),13,550,"#4D6577")
+        p.y+=207
+        paragraph(mut p,"UTC · Time between points reflects elapsed time. Only numeric readings are plotted.",true)
+    }else{paragraph(mut p,"Two numeric readings of this measurement are needed for a graph.",true)}
+    for i in 0..entries.len() {
+        let e=entries[entries.len()-1-i]
+        row(mut p,"${chart.clock_utc(e.t)} UTC   /   ${plot_val(e.vitals,metric)}",e.detail,"open:${e.id}")
+    }
+}

@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from playwright.sync_api import sync_playwright
 
-bundle = Path(__file__).resolve().parents[1] / "build" / "Clinical_Workstation_Blood.html"
+bundle = Path(__file__).resolve().parents[1] / "build" / "Blood.html"
 
 with sync_playwright() as p, TemporaryDirectory() as tmp:
     browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))

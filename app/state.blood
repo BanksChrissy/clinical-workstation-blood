@@ -7,6 +7,7 @@ priv struct Desk {
     c: chart.Chart = chart.Chart {}
     dark: bool = false
     ecg: Ecg = Ecg {}
+    rapid: Rapid = Rapid {}
     med: MedState = MedState {}
     exam: Exam = Exam {}
     screen: str = "Overview"
@@ -32,6 +33,7 @@ priv struct Desk {
     expanded_vitals: bool = false
     linked: u64 = 0
     trend: bool = false
+    metric:u64=0
     handoff: str = ""
     handoff_base: str = ""
     assess: Assessment = Assessment {}
@@ -120,7 +122,7 @@ priv fn to_index(raw: str) -> u64 { std.num.parse_u64(raw) ?? 0 }
 priv fn vital_values(v: chart.Vitals) -> Vec<str> {
     [v.hr.clone(),v.sbp.clone(),v.dbp.clone(),v.spo2.clone(),v.rr.clone(),v.etco2.clone(),
      v.temp.clone(),v.pain.clone(),v.glucose.clone(),v.glucose_unit.clone(),v.oxygen.clone(),
-     v.flow.clone(),v.map.clone(),v.refill.clone(),v.eye.clone(),v.verbal.clone(),v.motor.clone(),v.notes.clone()]
+     v.flow.clone(),v.map.clone(),v.refill.clone(),v.eye.clone(),v.verbal.clone(),v.motor.clone(),v.notes.clone(),v.rass.clone(),v.nihss.clone(),v.race.clone()]
 }
 
 priv fn update_vital(mut v: chart.Vitals, i: u64, value: str) {
@@ -130,7 +132,8 @@ priv fn update_vital(mut v: chart.Vitals, i: u64, value: str) {
         6 => v.temp = value.clone(), 7 => v.pain = value.clone(), 8 => v.glucose = value.clone(),
         9 => v.glucose_unit = value.clone(), 10 => v.oxygen = value.clone(), 11 => v.flow = value.clone(),
         12 => v.map = value.clone(), 13 => v.refill = value.clone(), 14 => v.eye = value.clone(),
-        15 => v.verbal = value.clone(), 16 => v.motor = value.clone(), 17 => v.notes = value.clone(), _ => ()
+        15 => v.verbal = value.clone(), 16 => v.motor = value.clone(), 17 => v.notes = value.clone(),
+        18 => v.rass = value.clone(), 19 => v.nihss = value.clone(), 20 => v.race = value.clone(), _ => ()
     }
 }
 

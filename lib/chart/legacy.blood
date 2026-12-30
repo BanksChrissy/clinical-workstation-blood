@@ -20,17 +20,30 @@ priv fn legacy_token(n: std.json.DocNode, key: str) -> str {
 
 priv fn legacy_vitals(data: std.json.DocNode) -> Vitals {
     let notes: Vec<str> = []
-    for key in ["Orientation (A&O)", "Alertness", "Pupils", "Skin / perfusion", "Stroke findings / limitations", "Details"] {
+    let sbp = item(data, "Systolic BP (mm Hg)")
+    let dbp = item(data, "Diastolic BP (mm Hg)")
+    let pressure = item(data, "Blood pressure (mm Hg)").trim()
+    if !pressure.is_empty() {
+        let pieces = pressure.split("/")
+        if sbp.is_empty() && dbp.is_empty() && pieces.len()==2 &&
+            decimal(pieces[0], false).is_some() && decimal(pieces[1], false).is_some() {
+            sbp = pieces[0].trim()
+            dbp = pieces[1].trim()
+        } else { notes.push("BP as entered: $pressure") }
+    }
+    let co2 = item(data, "EtCO2 (mm Hg)")
+    if co2.is_empty() { co2 = item(data, "ETCO2 (mm Hg)") }
+    for key in ["Measurement source", "Measurement exceptions / source detail", "Orientation (A&O)", "Alertness", "Pupils", "Skin / perfusion", "Stroke findings / limitations", "Details"] {
         let text = item(data, key)
         if !text.is_empty() { notes.push("$key: $text") }
     }
     Vitals {
         hr: item(data, "Heart rate (beats/min)"),
-        sbp: item(data, "Systolic BP (mm Hg)"),
-        dbp: item(data, "Diastolic BP (mm Hg)"),
+        sbp: move sbp,
+        dbp: move dbp,
         spo2: item(data, "SpO2 (%)"),
         rr: item(data, "Respiratory rate (breaths/min)"),
-        etco2: item(data, "EtCO2 (mm Hg)"),
+        etco2: move co2,
         map: item(data, "MAP (mm Hg)"),
         temp: item(data, "Temperature (°C)"),
         pain: item(data, "Pain (0–10)"),
@@ -55,7 +68,7 @@ priv fn legacy_details(data: std.json.DocNode) -> str {
     while true {
         let .Some(pair) = fields.next(data) else { break }
         let key = pair.key_str()
-        if key == "Team color" || key == "Team member ID" || key == "Documenter ID" ||
+        if key == "Linked records" || key == "Team color" || key == "Team member ID" || key == "Documenter ID" ||
            key == "Finding-state snapshot" || key == "Recorder initials" || key.starts_with("_") { continue }
         let text = scalar(pair.value)
         if !text.is_empty() { lines.push("$key: $text") }
@@ -87,17 +100,59 @@ priv fn needs_review(kind: str, data: std.json.DocNode) -> bool {
     kind == "Medication" || item(data, "Assessment completion") == "In progress"
 }
 
-priv fn legacy_row(kind: str, data: std.json.DocNode) -> Event {
+priv fn legacy_links(data: std.json.DocNode, originals: Map<str, u64>) -> Option<Vec<u64>> {
+    let links: Vec<u64> = []
+    let .Some(list) = data.get("Linked records") else { return .Some(move links) }
+    if !list.is_array() || list.len() > 10000 { return .None }
+    let refs = list.elems()
+    let seen = Set.new<str>()
+    while true {
+        let .Some(v) = refs.next(list) else { break }
+        let key = v.as_str() ?? return .None
+        let id = originals.get_cloned(key) ?? return .None
+        if !seen.contains(key) { links.push(id); seen.insert(move key) }
+    }
+    .Some(move links)
+}
+
+priv fn legacy_row(kind: str, data: std.json.DocNode, links: Vec<u64>, before: u64, root: u64) -> Event {
+    let source: u64 = 0
+    let refs: Vec<str> = []
+    for id in links {
+        refs.push("#$id")
+        if source == 0 && id < before && id != root { source = id }
+    }
+    let extra = if refs.is_empty() { "" } else { "Linked records: ${std.text.join(refs, ", ")}" }
+
     if kind == "Vitals" {
         let vitals = legacy_vitals(data)
-        return Event { kind: "Vitals", label: "Vital set", detail: vital_summary(vitals), vitals: move vitals }
+        if links.len()>1 || source==0 && !extra.is_empty() {
+            if !vitals.notes.is_empty() { vitals.notes.push(" · ") }
+            vitals.notes.push(extra)
+        }
+        return Event { link: source, kind: "Vitals", label: "Vital set", detail: vital_summary(vitals), vitals: move vitals }
     }
     let label = kind.clone()
     if kind == "Medication" && !item(data, "Drug").is_empty() { label.push(" · ${item(data, "Drug")}") }
     if (kind == "Operations worksheet" || kind == "Treatment worksheet") && !item(data, "Worksheet").is_empty() {
         label.push(" · ${item(data, "Worksheet")}")
     }
-    Event { kind: kind.clone(), label: move label, detail: legacy_details(data), pending: needs_review(kind, data) }
+    let e = Event { kind: kind.clone(), label: move label, detail: legacy_details(data),
+        pending: needs_review(kind, data), link: source }
+    if !extra.is_empty() {
+        if !e.detail.is_empty() { e.detail.push("\n") }
+        e.detail.push(extra)
+    }
+    if kind == "Medication" {
+        migrate_med(mut e, data)
+    } else if kind == "Treatment worksheet" || kind == "Operations worksheet" {
+        e.structured = migrate_form(kind, data, links)
+    } else if kind == "Narrative" || kind == "Patient history" {
+        e.structured = migrate_care(kind, data)
+    } else if kind == "Lab / investigation" && !item(data, "Test / investigation").is_empty() {
+        e.label = item(data, "Test / investigation")
+    }
+    e
 }
 
 priv fn legacy_time(n: std.json.DocNode, key: str, fallback: u64) -> u64 {
@@ -106,7 +161,7 @@ priv fn legacy_time(n: std.json.DocNode, key: str, fallback: u64) -> u64 {
     t.as_u64() ?? std.u64.MAX
 }
 
-priv fn legacy_team(team: std.json.DocNode) -> bool {
+priv fn legacy_team(mut c: Chart, team: std.json.DocNode) -> bool {
     if !team.is_array() || team.len() > 1000 { return false }
     let ids = Set.new<str>()
     let members = team.elems()
@@ -119,12 +174,27 @@ priv fn legacy_team(team: std.json.DocNode) -> bool {
         let name = raw_name.as_str() ?? ""
         if !legacy_key(id) || name.trim().is_empty() || name.len() > 1000 || ids.contains(id) { return false }
         ids.insert(move id)
+        let member = name.trim()
+        if c.crew.len() < 20 && member.len() <= 160 && !c.crew.contains(member) {
+            c.crew.push(move member)
+        }
     }
     true
 }
 
 priv fn project_legacy(mut c: Chart, events: std.json.DocNode) -> bool {
     if !events.is_array() || events.len() > 10000 { return false }
+    // A later medication can be linked to an already-open procedure.
+    // Resolve all original IDs up front, but keep corrections in audit order.
+    let originals = Map.new<str, u64>()
+    let scan = events.elems()
+    let number: u64 = 0
+    while true {
+        let .Some(node) = scan.next(events) else { break }
+        number += 1
+        if !node.is_object() { return false }
+        if item(node, "type") != "Correction" { originals.insert(item(node, "id"), number) }
+    }
     let ids = Map.new<str, u64>()
     let last: Vec<u64> = []
     let rows = events.elems()
@@ -142,6 +212,7 @@ priv fn project_legacy(mut c: Chart, events: std.json.DocNode) -> bool {
            !valid_time(stamp) || !valid_time(entered) { return false }
         let next_id = c.events.len() + 1
         let e = Event {}
+        let links = legacy_links(data, originals) ?? return false
         if kind == "Correction" {
             let .Some(raw_target) = node.get("target") else { return false }
             let root = ids.get_cloned(raw_target.as_str() ?? "") ?? 0
@@ -153,14 +224,15 @@ priv fn project_legacy(mut c: Chart, events: std.json.DocNode) -> bool {
             } else {
                 let .Some(replacement) = node.get("replacement") else { return false }
                 if !replacement.is_object() { return false }
-                e = legacy_row(c.events[root - 1].kind, replacement)
+                let corrected_links = legacy_links(replacement, originals) ?? return false
+                e = legacy_row(c.events[root - 1].kind, replacement, corrected_links, next_id, root)
                 e.t = legacy_time(node, "correctedTime", c.events[root - 1].t)
             }
             e.target = root
             e.reason = item(data, "Reason")
             last[root - 1] = next_id
         } else {
-            e = legacy_row(kind, data)
+            e = legacy_row(kind, data, links, next_id, next_id)
             e.t = stamp
         }
         e.id = next_id
@@ -188,9 +260,14 @@ pub fn import_v59(text: str) -> Option<Chart> {
     let .Some(run) = state.get("run") else { return .None }
     let .Some(events) = state.get("events") else { return .None }
     let .Some(team) = state.get("team") else { return .None }
-    if !run.is_object() || !legacy_team(team) || !valid_time(legacy_time(state, "end", 0)) { return .None }
+    if !run.is_object() || !valid_time(legacy_time(state, "end", 0)) { return .None }
     let c = fresh(legacy_time(state, "start", created))
+    if !legacy_team(mut c, team) { return .None }
     c.title = item(run, "Run name / number")
+    c.age = item(run, "Age (years)")
+    c.sex = item(run, "Sex")
+    c.allergies = item(run, "Allergies / reactions")
+    c.medications = item(run, "Medications")
     c.weight = item(run, "Weight (kg)")
     c.recorder = item(run, "Recorder initials")
     c.mode = item(run, "Mode")

@@ -3,6 +3,16 @@ namespace station
 // A temporary detour to a reference must not discard the current form,
 // selected record or list filters. The reference itself never fills an order.
 @derive(std.Json)
+priv struct GuidePlace {
+    section:str
+    item:u64
+    query:str
+    offset:u64
+    results:bool
+    directory:Directory
+}
+
+@derive(std.Json)
 priv struct Guide {
     origin:str=""
     query:str=""
@@ -13,6 +23,20 @@ priv struct Guide {
     collection:str=""
     results:bool=false
     favorites:bool=false
+    trail:Vec<GuidePlace>=[]
+    category:str="All categories"
+    catalog:str="All cards"
+    tool:str=""
+    amount:str=""
+    unit:str="kg"
+    volume:str=""
+    minutes:str=""
+    factor:str=""
+    glucose:str=""
+    relevant:bool=false
+    latitude:str=""
+    longitude:str=""
+    manual:bool=false
 }
 
 priv fn guide_event(mut s:Desk,r:Request,mut f:Frame){
@@ -44,11 +68,24 @@ priv fn guide_event(mut s:Desk,r:Request,mut f:Frame){
         s.guide.favorites=!s.guide.favorites
         s.offset=0
         f.reset=true
-    }
+    }else if s.screen=="Library"{guide_action(mut s,r,mut f)}
 }
 
 priv fn guide_result(mut s:Desk,r:Request,i:u64){
     if i==0 {
+        if s.section=="Facilities" && s.item>0 && !s.guide.results {s.item=0;return}
+        if !s.guide.trail.is_empty() {
+            let d=s.guide.trail.pop() ?? return
+            s.section=d.section.clone()
+            s.item=d.item
+            s.query=d.query.clone()
+            s.offset=d.offset
+            s.guide.results=d.results
+            let provider=s.directory.provider.clone()
+            s.directory=d.directory.clone()
+            s.directory.provider=move provider
+            return
+        }
         if s.guide.results {s.section="Guide";s.guide.results=false}
         s.item=0
     }else if s.section=="Guide" {
@@ -65,12 +102,13 @@ priv fn guide_result(mut s:Desk,r:Request,i:u64){
 priv fn guide_index(mut p:Page,s:Desk,docs:Vec<Document>){
     field(mut p,"Search ${docs.len()} topics, drugs and sites",s.query,"query",[])
     pair(mut p,if s.guide.favorites{"All references"}else{"Saved  ·  ${s.favorites.len()}"},"guide:filter","Facility map","dir:open")
+    field(mut p,"Field tools",s.guide.tool,"guide:tool",field_tools())
     let n:u64=0
     for i in 0..docs.len(){
         let d=docs[i]
         let pin=s.favorites.contains("${d.category}:${d.code}")
         if s.guide.favorites && !pin {continue}
-        if !matches("${d.category} ${d.title} ${d.sub} ${d.tags}",s.query){continue}
+        if !guide_match(d,s.query){continue}
         if n>=s.offset && n<s.offset+25 {
             let prefix=if pin{"★  "}else{""}
             row(mut p,"$prefix${d.title}","${d.category}   /   ${d.sub}","doc:${i+1}")
@@ -81,4 +119,183 @@ priv fn guide_index(mut p:Page,s:Desk,docs:Vec<Document>){
         paragraph(mut p,if s.guide.favorites{"No saved matches. Open an entry to save it here."}else{"No matches. Try a shorter term."},true)
     }
     pager(mut p,s,n)
+}
+
+priv fn field_tools()->Vec<str>{
+    ["Unit conversion","Gravity drip","Stroke destinations","RACE","NIHSS","GCS","Apgar","RASS","MSE","BNP","Order calculator","CPR tracker"]
+}
+
+priv fn guide_match(d:Document,q:str)->bool{
+    if q.trim().is_empty(){return true}
+    let raw="${d.category} ${d.title} ${d.sub} ${d.tags}"
+    if matches(raw,q){return true}
+    let folded=raw.replace("-","").replace("/","").replace(".","").replace(" ","")
+    let term=q.replace("-","").replace("/","").replace(".","")
+    !term.trim().is_empty() && matches(folded,term)
+}
+
+priv fn guide_follow(mut s:Desk,section:str,item:u64,mut f:Frame){
+    if !sections().contains(section){return}
+    if s.guide.trail.len()>=24 {f.notice="Use Back to return to an earlier page.";return}
+    s.guide.trail.push(GuidePlace{section:s.section.clone(),item:s.item,
+        query:s.query.clone(),offset:s.offset,results:s.guide.results,directory:s.directory.clone()})
+    s.section=section.clone()
+    s.guide.results=false
+    s.guide.tool=""
+    s.guide.glucose=""
+    s.item=item
+    s.query=""
+    s.offset=0
+    f.reset=true
+}
+
+priv fn guide_action(mut s:Desk,r:Request,mut f:Frame){
+    let a=r.act
+    let v=r.value.trim()
+    if a=="guide:category" && protocol_categories().contains(v) {s.guide.category=v.clone();s.offset=0}
+    else if a=="guide:catalog" && drug_sources().contains(v) {s.guide.catalog=v.clone();s.offset=0}
+    else if a=="guide:provider" && guide_providers().contains(v) {s.directory.provider=v.clone()}
+    else if a=="guide:relevant" {s.guide.relevant=!s.guide.relevant;s.offset=0}
+    else if a.starts_with("guide:link:") && s.item>0 {
+        let docs=std.json.decode<Vec<Document>>(r.payload) ?? return
+        if s.item>docs.len(){return}
+        let links=docs[s.item-1].links
+        let i=to_index(a[11..].clone())
+        if i>=links.len(){return}
+        let link=links[i]
+        if link.id==0 || (!link.mode.is_empty() && link.mode!=s.group){return}
+        guide_follow(mut s,link.to,link.id,mut f)
+    }else if a.starts_with("guide:sites:"){
+        let tag=a[12..].clone()
+        if !facility_tags().contains(tag) {return}
+        if s.guide.tool=="Stroke destinations" && tag!=stroke_specialty(s){return}
+        guide_follow(mut s,"Facilities",0,mut f)
+        if s.section=="Facilities" {s.directory=Directory{specialty:tag.clone(),provider:s.directory.provider.clone()}}
+    }else if a=="guide:tool" && field_tools().contains(v){
+        let tools=reason.tools()
+        tools.push("MSE")
+        for i in 0..tools.len(){
+            if tools[i]==v {choose_score(mut s,i);navigate(mut s,"Scores",mut f);return}
+        }
+        if v=="Order calculator" {navigate(mut s,"Calculator",mut f);return}
+        if v=="CPR tracker" {navigate(mut s,"Resuscitation",mut f);return}
+        s.guide.tool=v.clone()
+        s.guide.glucose=""
+        f.reset=true
+    }else if a=="guide:race"{choose_score(mut s,0);navigate(mut s,"Scores",mut f)}
+    else if a=="guide:stroke"{s.guide.tool="Stroke destinations";s.guide.glucose="";f.reset=true}
+    else if a=="guide:close"{s.guide.tool="";s.guide.glucose="";f.reset=true}
+    else if a=="guide:unit" && guide_units().contains(v){s.guide.unit=v.clone()}
+    else if a=="guide:amount"{s.guide.amount=v.clone()}
+    else if a=="guide:volume"{s.guide.volume=v.clone()}
+    else if a=="guide:minutes"{s.guide.minutes=v.clone()}
+    else if a=="guide:factor"{s.guide.factor=v.clone()}
+    else if a=="guide:glucose"{s.guide.glucose=v.clone()}
+}
+
+priv fn guide_units()->Vec<str>{["kg","lb","°C","°F","cm","in","mcg","mg","g","mL","L"]}
+priv fn conversion_group(unit:str)->u64{
+    match unit {"kg"|"lb"=>1, "°C"|"°F"=>2, "cm"|"in"=>3, "mcg"|"mg"|"g"=>4, "mL"|"L"=>5, _=>0}
+}
+
+priv fn conversion_factor(unit:str)->f64{
+    match unit {"lb"=>0.45359237,"in"=>2.54,"mg"|"L"=>1000.0,"g"=>1000000.0,_=>1.0}
+}
+priv fn conversion_value(input:str,from:str,to:str)->Option<f64>{
+    let family=conversion_group(from)
+    if family==0 || family!=conversion_group(to){return .None}
+    let negative=input.starts_with("-")
+    let digits=if negative{input[1..].clone()}else{input.clone()}
+    if !med_decimal(digits,true){return .None}
+    let n=std.num.parse_f64(input) ?? return .None
+    if !std.f64.is_finite(n) || (family!=2 && n<0.0){return .None}
+    let v=if from==to {n}else if from=="°C" {n*9.0/5.0+32.0}
+       else if from=="°F" {(n-32.0)*5.0/9.0}else{n*conversion_factor(from)/conversion_factor(to)}
+    if !std.f64.is_finite(v){return .None}
+    .Some(v)
+}
+
+priv fn drip_values(volume:str,minutes:str,factor:str)->Option<(f64,f64)>{
+    if !med_decimal(volume,false) || !med_decimal(minutes,false){return .None}
+    let ml=std.num.parse_f64(volume) ?? return .None
+    let time=std.num.parse_f64(minutes) ?? return .None
+    let drops=match factor {"10"=>10.0,"15"=>15.0,"20"=>20.0,"60"=>60.0,_=>return .None}
+    if ml<=0.0 || time<=0.0 {return .None}
+    let rate=ml*60.0/time
+    let flow=ml*drops/time
+    if !std.f64.is_finite(rate) || !std.f64.is_finite(flow){return .None}
+    .Some((rate,flow))
+}
+
+priv fn guide_number(x:f64)->str{
+    let near=std.num.parse_f64(std.text.fmt_f64_fixed(x,8)) ?? return "—"
+    if x!=0.0 && near==0.0 {return calc.format_number(x)}
+    calc.format_number(near)
+}
+
+priv fn recorded_race(s:Desk)->Option<i64>{
+    if s.group!="Adult"{return .None}
+    let rows=chart.effective(s.c)
+    for i in 0..rows.len(){
+        let e=rows[rows.len()-1-i]
+        if e.kind!="Assessment" || e.label!="RACE"{continue}
+        if e.pending || !is_assessment(e){return .None}
+        let d=std.json.decode<ScoreForm>(e.structured) ?? return .None
+        if d.mode!="Adult" || d.tool!=0 {return .None}
+        let result=reason.evaluate(0,d.picks,"","",true,false)
+        if !result.complete {return .None}
+        return result.score
+    }
+    .None
+}
+
+priv fn stroke_specialty(s:Desk)->str{
+    let score=recorded_race(s) ?? return ""
+    if score<1 || score>9 || !med_decimal(s.guide.glucose,false){return ""}
+    let glucose=std.num.parse_f64(s.guide.glucose) ?? return ""
+    if glucose<60.0 || glucose>400.0{return ""}
+    if score>=5{"LVO"}else{"Stroke"}
+}
+
+priv fn guide_tool_view(mut p:Page,s:Desk){
+    let g=s.guide
+    full(mut p,"Back to reference","guide:close",0)
+    field(mut p,"Field tools",g.tool,"guide:tool",field_tools())
+    if g.tool=="Unit conversion" {
+        field(mut p,"Value",g.amount,"guide:amount",[])
+        field(mut p,"Convert from",g.unit,"guide:unit",guide_units())
+        if !g.amount.is_empty(){
+            if conversion_value(g.amount,g.unit,g.unit).is_none(){
+                paragraph(mut p,"Enter a decimal. Only temperature accepts negative values.",true)
+            }else{
+                for unit in guide_units() {
+                    if unit==g.unit{continue}
+                    if conversion_value(g.amount,g.unit,unit) is .Some(x) {paragraph(mut p,"${guide_number(x)}   $unit",false)}
+                }
+            }
+        }
+        paragraph(mut p,"Scratch calculation only. Patient weight stays unchanged.",true)
+    }else if g.tool=="Gravity drip" {
+        field(mut p,"Volume · mL",g.volume,"guide:volume",[])
+        field(mut p,"Duration · minutes",g.minutes,"guide:minutes",[])
+        field(mut p,"Tubing · gtt/mL",g.factor,"guide:factor",["","10","15","20","60"])
+        if drip_values(g.volume,g.minutes,g.factor) is .Some(x){
+            paragraph(mut p,"${guide_number(x.0)} mL/hr\n${guide_number(x.1)} gtt/min",false)
+        }else{paragraph(mut p,"Enter positive volume, minutes and the tubing factor.",true)}
+        paragraph(mut p,"Drops per minute = volume × drop factor ÷ minutes. Fractional drops are displayed for review.",true)
+        source_button(mut p,"Calculation reference","guide:url","https://www.ncbi.nlm.nih.gov/books/NBK430836/")
+    }else if g.tool=="Stroke destinations" {
+        paragraph(mut p,"SNHD p. 63 · Confirm exam timing, last known normal, witness contact and transport criteria.",true)
+        let race=recorded_race(s) ?? -1
+        if race>0 {
+            heading(mut p,"Recorded adult RACE   $race")
+            field(mut p,"Confirm glucose · mg/dL",g.glucose,"guide:glucose",[])
+            let tag=stroke_specialty(s)
+            if !tag.is_empty(){full(mut p,"View $tag facilities","guide:sites:$tag",1)}
+            else if !g.glucose.is_empty(){paragraph(mut p,"Review the glucose criterion on p. 63.",true)}
+        }else if race==0 {paragraph(mut p,"RACE 0 follows a separate pathway. A zero score cannot exclude stroke.",true)}
+        else{paragraph(mut p,"A complete adult RACE record with confirmed adult mode is required.",true)}
+        full(mut p,"Open RACE","guide:race",0)
+        paragraph(mut p,"This filter does not choose a destination or record a glucose value.",true)
+    }
 }
