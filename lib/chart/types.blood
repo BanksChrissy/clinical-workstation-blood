@@ -40,6 +40,8 @@ pub struct Event {
     pub vitals: Vitals = Vitals {}
     pub target: u64 = 0
     pub voided: bool = false
+    pub link: u64 = 0
+    pub structured: str = ""
     pub undo_of: u64 = 0
     pub pending: bool = false
     pub reason: str = ""
@@ -57,6 +59,7 @@ pub struct Chart {
     pub history: str = ""
     pub allergies: str = ""
     pub medications: str = ""
+    pub crew: Vec<str> = []
     pub recorder: str = ""
     pub mode: str = ""
     pub source_v59: str = ""
@@ -73,7 +76,7 @@ pub struct Timing {
 pub fn fresh(now: u64) -> Chart { Chart { opened: now } }
 
 pub fn has_content(c: Chart) -> bool {
-    !c.recorder.trim().is_empty() || (!c.mode.is_empty() && c.mode != "Unspecified") ||
+    !c.crew.is_empty() || !c.recorder.trim().is_empty() || (!c.mode.is_empty() && c.mode != "Unspecified") ||
     !c.source_v59.is_empty() || !c.events.is_empty() || !c.title.trim().is_empty() || !c.age.trim().is_empty() ||
     !c.sex.trim().is_empty() || !c.weight.trim().is_empty() || !c.complaint.trim().is_empty() ||
     !c.history.trim().is_empty() || !c.allergies.trim().is_empty() || !c.medications.trim().is_empty()

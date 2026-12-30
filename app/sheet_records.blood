@@ -1,0 +1,183 @@
+namespace station
+
+// A record stores its field names as well as values. Reordering a catalogue
+// field in a future release must not silently associate a value with a new label.
+@derive(std.Json)
+priv struct SheetRecord {
+    version: u64
+    form: u64
+    keys: Vec<str>
+    draft: SheetDraft
+    completed: bool
+}
+
+priv fn sheet_keys(view: SheetView) -> Vec<str> {
+    let keys: Vec<str> = []
+    for i in 0..view.entries.len() {
+        keys.push("${view.sections[view.position[i]]} / ${view.entries[i].label}")
+    }
+    keys
+}
+
+priv fn sheet_record(e: chart.Event) -> bool {
+    (e.kind == "Treatment worksheet" || e.kind == "Operations worksheet") && !e.structured.is_empty()
+}
+
+priv fn sheet_revision(c: chart.Chart, id: u64) -> u64 {
+    let rows = chart.revisions(c, id)
+    if rows.is_empty() { 0 } else { rows[rows.len() - 1].id }
+}
+
+priv fn sheet_reopen(mut s: Desk, id: u64, mut f: Frame) {
+    let .Some(e) = chart.lookup(s.c, id) else { f.notice = "This entry is no longer active."; return }
+    if !sheet_record(e) { return }
+    let record = std.json.decode<SheetRecord>(e.structured) ?? {
+        f.notice = "Worksheet data unavailable. Original event retained."
+        return
+    }
+    let d = record.draft.clone()
+    if record.version != 1 || record.form == 0 || record.form > 100 || "${d.area} worksheet" != e.kind {
+        f.notice = "Unsupported worksheet version. Original event retained."
+        return
+    }
+    d.target = id
+    d.revision = sheet_revision(s.c, id)
+    go(mut s, d.area)
+    s.edit = 0
+    s.worksheet = record.form
+    s.sheets.section = 0
+    s.sheets.editing = id
+    s.sheets.quick = true
+    s.sheets.confirm = ""
+    s.sheets.jump = ""
+    f.reset = true
+    for draft in s.sheets.drafts {
+        if draft.target == id { return }
+    }
+    s.sheets.drafts.push(move d)
+}
+
+priv fn sheet_new(mut s: Desk, form: FormSpec, index: u64) {
+    s.sheets.editing = 0
+    s.sheets.section = 0
+    s.sheets.confirm = ""
+    s.sheets.quick = true
+    s.worksheet = index + 1
+    if sheet_slot(s, form) < s.sheets.drafts.len() { return }
+    let d = SheetDraft { area: s.screen.clone(), title: form.title.clone(), values: Vec.filled<str>(form.fields.len(), "") }
+    for i in 0..form.rows.len() {
+        if !form.rows[i].primary { continue }
+        d.extra.push(i)
+        for _ in form.rows[i].fields { d.values.push("") }
+        break
+    }
+    if s.sheets.source == 0 && !s.sheets.seed.is_empty() {
+        for i in 0..form.fields.len() {
+            if form.fields[i].label == "Medication / product" { d.values[i] = s.sheets.seed.clone() }
+        }
+    }
+    s.sheets.drafts.push(move d)
+}
+
+priv fn sheet_links(c: chart.Chart, d: SheetDraft) -> str {
+    let refs: Vec<str> = []
+    for id in d.links {
+        if chart.lookup(c, id) is .Some(e) { refs.push("#$id ${e.label}") }
+        else { refs.push("#$id (no longer active)") }
+    }
+    if refs.is_empty() { return "" }
+    "Linked records: ${std.text.join(refs, " / ")}"
+}
+
+priv fn sheet_save(mut s: Desk, d: SheetDraft, layout: SheetView, r: Request, mut f: Frame) -> bool {
+    if d.target > 0 && (chart.lookup(s.c, d.target).is_none() || sheet_revision(s.c, d.target) != d.revision) {
+        f.notice = "Original entry changed. Review this draft before discarding and reopening."
+        return false
+    }
+    if d.links.len() > 40 { f.notice = "Limit linked records to 40."; return false }
+    for id in d.links {
+        if id == d.target || chart.lookup(s.c, id).is_none() {
+            f.notice = "Remove inactive link #$id before saving."
+            return false
+        }
+    }
+    let done = r.act == "sheet:complete"
+    let review = sheet_review(layout, d)
+    let pending = !done || !review.is_empty()
+    let status = if !done { "In progress" } else if pending { "Completed · follow-up pending" } else { "Completed" }
+    let detail = "Worksheet status: $status\n${sheet_text(layout, d)}"
+    if !d.links.is_empty() { detail.push("\n${sheet_links(s.c, d)}") }
+    if d.title == "Controlled substance reconciliation" { detail.push("\n${reconciliation(layout, d)}") }
+    if !review.is_empty() { detail.push("\nDocumentation follow-up\n$review") }
+    let label = "${d.title} · $status"
+    let data = std.json.encode(SheetRecord {
+        version: 1, form: s.worksheet, keys: sheet_keys(layout), draft: d.clone(), completed: done
+    })
+    if data.len() > 131072 || detail.len() > 65536 { f.notice = "Worksheet too large. Draft retained."; return false }
+    if d.target > 0 {
+        if !chart.amend(mut s.c, d.target, r.now, label, detail) { f.notice = "Correction failed. Draft retained."; return false }
+    } else if chart.record_at(mut s.c, r.now, r.now, "${d.area} worksheet", label, detail, pending) == 0 {
+        f.notice = "Unable to record. Draft retained."
+        return false
+    }
+    // The immutable correction just appended by chart.amend carries this
+    // snapshot. Prior revisions and their recorded timestamps stay intact.
+    let index = s.c.events.len() - 1
+    s.c.events[index].structured = move data
+    s.c.events[index].pending = pending
+    f.notice = "Worksheet saved · $status"
+    true
+}
+
+priv fn sheet_link_controls(mut p: Page, s: Desk, d: SheetDraft) {
+    let refs = sheet_links(s.c, d)
+    paragraph(mut p, refs, false)
+    let rows = chart.effective(s.c)
+    if rows.is_empty() && d.links.is_empty() { return }
+    let choices: Vec<str> = ["Select record"]
+    for i in 0..rows.len() {
+        let e = rows[rows.len()-1-i]
+        if e.id == d.target || d.links.contains(e.id) { continue }
+        choices.push("#${e.id}   ${chart.clock_utc(e.t)}   ${e.label}")
+        if choices.len() > 40 { break }
+    }
+    if choices.len() > 1 {
+        field(mut p, "Link recent event   /   UTC", choices[0], "sheet:link", choices)
+    }
+    for id in d.links { full(mut p, "Unlink #$id", "sheet:unlink:$id", 0) }
+}
+
+priv fn sheet_schema_matches(c: chart.Chart, form: FormSpec, id: u64) -> bool {
+    if id == 0 { return true }
+    let .Some(e) = chart.lookup(c, id) else { return false }
+    let record = std.json.decode<SheetRecord>(e.structured) ?? return false
+    let .Some(original) = sheet_layout(form, record.draft) else { return false }
+    record.keys == sheet_keys(original)
+}
+
+test "timeline medication jump links the source without overwriting an existing draft" {
+    let s = blank(100)
+    let p = Page { width:360, w:328, x:16 }
+    s.fields[32] = "Other"
+    s.fields[33] = "Practice product"
+    let id = chart.record(mut s.c, 100, "Medication", "Practice product", "Simulation")
+    s.c.events[0].structured = std.json.encode(med_record(s))
+    let r = Request {state:"", act:"sheet:jump:Controlled substance reconciliation", now:101,
+        width:360, value:"", index:0, resource:"", payload:""}
+    let forms = r#"[{"title":"Controlled substance reconciliation","sub":"Demo","fields":[{"section":"Overview","label":"Medication / product","kind":"text","opts":[],"hint":"","low":"","high":"","quick":true}]}]"#
+    go(mut s, "Timeline")
+    s.edit = id
+    sheet_event(mut s, r, mut p.f)
+    assert s.screen == "Operations"
+    sheets(mut p, mut s, forms)
+    assert s.sheets.drafts[0].values[0] == "Practice product"
+    assert s.sheets.drafts[0].links[0] == id
+    s.sheets.drafts[0].values[0] = "Edited draft"
+    go(mut s, "Timeline")
+    s.edit = id
+    sheet_event(mut s, r, mut p.f)
+    sheets(mut p, mut s, forms)
+    assert s.sheets.drafts[0].values[0] == "Edited draft"
+    assert s.sheets.drafts[0].links.len() == 1
+    assert s.c.events.len() == 1
+}

@@ -1,0 +1,165 @@
+namespace station
+
+// med-presets.mjs. An explicit choice describes a fictional administration.
+// No automatic selection, progression or assignment to a blank chart.
+priv struct MedPreset {
+    id:str
+    drug:str
+    route:str
+    amount:str
+    label:str
+    formula:str
+}
+
+priv fn hot_meds()->Vec<str> {["Epinephrine","Amiodarone","Lidocaine"]}
+
+priv fn med_ready(s:Desk)->bool {
+    calc.valid_weight(s.c.weight) && (s.fields[15]=="Measured" || s.fields[15]=="Estimated")
+}
+
+priv fn med_preset_amount(value:f64)->str {
+    // v59 uses Number(value.toFixed(6)), including positive halfway ties.
+    let scaled=value*128.0
+    let i=scaled.to_u64()
+    let n=if i.to_f64()==scaled && i%2==1 { (i*15625+1).to_f64()/2000000.0 }
+        else {std.num.parse_f64(std.text.fmt_f64_fixed(value,6)) ?? 0.0}
+    if n>0.0 {calc.format_number(n)}else{""}
+}
+
+priv fn med_presets(s:Desk)->Vec<MedPreset> {
+    let out:Vec<MedPreset>=[]
+    let drug=s.med.hot
+    if !hot_meds().contains(drug) || !med_ready(s) || (s.group!="Adult" && s.group!="Pediatric") {return out}
+    let ped=s.group=="Pediatric"
+    let w=std.num.parse_f64(s.c.weight.trim()) ?? return out
+    if !std.f64.is_finite(w) || w<=0.0 || w>500.0 {return out}
+    let count:u64=if drug=="Epinephrine" || (drug=="Lidocaine" && ped) {1}else{2}
+    for i in 0..count {
+        let key=if i==0 {"first"}else{"second"}
+        let label=if i==0 {"First arrest dose"}else{"Second arrest dose"}
+        let amount:f64=0.0
+        let formula:str=""
+        if drug=="Epinephrine" {
+            label="Arrest bolus · 0.1 mg/mL"
+            key="arrest"
+            amount=if ped {std.num.min(w*0.01,1.0)}else{1.0}
+            if ped {formula="0.01 mg/kg; max 1 mg"}
+        }else if drug=="Amiodarone" {
+            let cap:u64=if i==0 {300}else{150}
+            if ped && i>0 {label="Subsequent arrest dose";key="subsequent"}
+            amount=if ped {std.num.min(w*5.0,cap.to_f64())}else{cap.to_f64()}
+            if ped {formula="5 mg/kg; max $cap mg"}
+        }else{
+            if ped {label="Arrest dose"}
+            let factor:f64=if i==0 {1.0}else{0.5}
+            amount=w*factor
+            formula="${calc.format_number(factor)} mg/kg"
+        }
+        let text=med_preset_amount(amount)
+        if text.is_empty() {continue}
+        for route in ["IV","IO"] {
+            out.push(MedPreset{id:"$drug-${s.group}-$key-$route",drug:drug.clone(),route:route.clone(),
+                amount:text.clone(),label:label.clone(),formula:formula.clone()})
+        }
+    }
+    out
+}
+
+priv fn med_shortcut_action(s:Desk,preset:MedPreset)->str {
+    "drug:preset:${preset.id}:${s.c.weight}:${s.fields[15]}"
+}
+
+priv fn med_shortcuts(mut p:Page,s:Desk) {
+    full(mut p,"All medication cards","drug:all",0)
+    heading(mut p,"Cardiac arrest  /  Quick entry")
+    paragraph(mut p,"Choose what was given in the exercise. Nothing is recorded until you review and save.",true)
+    if s.med.hot=="" {
+        for drug in hot_meds() {row(mut p,drug,"Choose dose and route","drug:hot:$drug")}
+        full(mut p,"Unnamed medication · details later","drug:other",2)
+        return
+    }
+    heading(mut p,"${s.med.hot}  /  ${s.group}")
+    let rows=med_presets(s)
+    if rows.is_empty() {
+        paragraph(mut p,"Select a group and enter a valid weight and basis. Very small values below display precision are withheld.",false)
+    }
+    for i in 0..rows.len() {
+        if i%2==1 {continue}
+        let a=rows[i]
+        let b=rows[i+1]
+        paragraph(mut p,a.label,false)
+        if a.formula!="" {paragraph(mut p,"${a.formula} · ${s.c.weight} kg (${s.fields[15]})",true)}
+        let x=p.x
+        let y=p.y
+        let w=(p.w-10)/2
+        button(mut p,x,y,w,"${a.amount} mg IV",med_shortcut_action(s,a),2)
+        button(mut p,x+w+10,y,w,"${b.amount} mg IO",med_shortcut_action(s,b),2)
+        p.y+=54
+    }
+    full(mut p,"Given · dose and route pending","drug:given",0)
+    pair(mut p,"Other details","drug:manual","Change drug","drug:quick")
+    paragraph(mut p,"v59 source   /   Meds.pdf pp. 1, 2, 4 · 2025 AHA adult and pediatric cardiac arrest algorithms",true)
+}
+
+priv fn med_apply_shortcut(mut s:Desk,r:Request,mut f:Frame) {
+    if !s.med.quick || s.fields[32]!="" || !hot_meds().contains(s.med.hot) {return}
+    let drug=s.med.hot.clone()
+    if r.act=="drug:manual" || r.act=="drug:given" {
+        drug_clear(mut s)
+        s.fields[32]=drug.clone()
+        s.fields[37]="Cardiac arrest"
+        if r.act=="drug:given" {
+            s.fields[36]="Administered"
+            s.fields[43]="Bolus"
+        }
+        f.reset=true
+        return
+    }
+    let rows=med_presets(s)
+    for a in rows {
+        if r.act!=med_shortcut_action(s,a) {continue}
+        drug_clear(mut s)
+        s.fields[32]=drug.clone()
+        s.fields[34]=a.amount.clone()
+        s.fields[35]=a.route.clone()
+        s.fields[36]="Administered"
+        s.fields[37]="Cardiac arrest"
+        s.fields[42]="mg"
+        s.fields[43]="Bolus"
+        if drug=="Epinephrine" {s.med.extra.concentration="0.1";s.med.extra.strength="mg/mL"}
+        let detail="Preset · ${a.label} · ${a.amount} mg ${a.route}"
+        if a.formula!="" {detail.push("\n${a.formula}; ${s.c.weight} kg (${s.fields[15]})")}
+        detail.push("\nMeds.pdf pp. 1, 2, 4; 2025 AHA adult/pediatric cardiac arrest algorithms")
+        med_bind(mut s,"Preset",detail)
+        let note=drug_draft(s)
+        let review=drug_snapshot(s,note)
+        s.fields[39]=move review
+        f.notice="Review the selected administration before saving."
+        f.reset=true
+        return
+    }
+    f.notice="Inputs changed. Choose a current dose and route."
+}
+
+priv fn med_from_calculator(mut s:Desk,mut f:Frame) {
+    let name=s.fields[41].trim()
+    if name=="" {f.notice="Enter the medication or fluid name first.";return}
+    if has_med_draft(s) {f.notice="Finish or discard the open Medication draft first.";return}
+    let q=order(s)
+    let note=calculation_note(s)
+    if !q.ok || note.error!="" {f.notice=note.error;return}
+    drug_clear(mut s)
+    if calc.meds().contains(name) {s.fields[32]=name.clone()}
+    else {s.fields[32]="Other";s.fields[33]=name.clone()}
+    s.fields[37]="Cause-specific / fluids"
+    s.fields[40]=q.order.clone()
+    s.fields[43]=if s.fields[10]=="Bolus" {"Bolus"}else{"Infusion start"}
+    if s.fields[11]!="mL" {
+        s.med.extra.concentration=q.concentration_per_ml.clone()
+        s.med.extra.strength="${s.fields[12]}/mL"
+    }
+    let evidence="Order calculation · ${q.order} → ${q.resolved}\n${std.text.join(q.steps,"\n")}\nNo dose limits or device rounding evaluated."
+    med_bind(mut s,"Calculation",evidence)
+    navigate(mut s,"Medication",mut f)
+    f.notice="Only the order was copied. Enter administration details separately."
+}

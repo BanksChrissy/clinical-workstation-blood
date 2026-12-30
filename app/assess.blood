@@ -1,0 +1,183 @@
+namespace station
+
+// Keep one draft per assessment. Only a deliberate save creates an event.
+@derive(std.Json)
+priv struct ScoreForm {
+    schema:str="score-v1"
+    tool:u64=0
+    values:Vec<str>=[]
+    picks:str=""
+    bnp:str=""
+    prior:str=""
+    target:u64=0
+    revision:u64=0
+}
+@derive(std.Json)
+priv struct Assessment {
+    current:ScoreForm=ScoreForm{}
+    saved:Vec<ScoreForm>=[]
+    mse:bool=false
+}
+priv fn assess_index(s:Desk)->u64{if s.assess.mse{6}else{s.tool}}
+priv fn form_valid(d:ScoreForm)->bool{
+    d.schema=="score-v1" && d.tool<=6 && d.values.len()<=21 && d.picks.len()<=256
+}
+priv fn assessment_valid(a:Assessment)->bool{
+    if !form_valid(a.current) || a.saved.len()>7{return false}
+    for d in a.saved {if !form_valid(d){return false}}
+    true
+}
+priv fn score_snapshot(s:Desk)->ScoreForm{
+    let d=s.assess.current.clone()
+    d.tool=assess_index(s)
+    d.picks=s.picks.clone()
+    d.bnp=s.fields[20].clone()
+    d.prior=s.fields[21].clone()
+    d
+}
+priv fn used_score(d:ScoreForm)->bool{
+    !d.picks.replace("0","").is_empty() || !d.bnp.is_empty() || !d.prior.is_empty() || d.target>0 || exam_any(d.values)
+}
+priv fn has_assessment(s:Desk)->bool{used_score(score_snapshot(s)) || !s.assess.saved.is_empty()}
+priv fn is_assessment(e:chart.Event)->bool{
+    if e.structured.is_empty() || (e.kind!="Assessment" && e.kind!="Mental status examination"){return false}
+    let d=std.json.decode<ScoreForm>(e.structured) ?? return false
+    if !form_valid(d) || !e.structured.contains("score-v1"){return false}
+    if d.tool==6 {return e.kind=="Mental status examination" && e.label=="MSE"}
+    e.label==reason.tools()[d.tool] && (!d.picks.is_empty() || !d.bnp.is_empty())
+}
+priv fn load_score(mut s:Desk,d:ScoreForm){
+    s.assess.mse=d.tool==6
+    if d.tool<6{s.tool=d.tool}
+    s.picks=d.picks.clone()
+    s.fields[20]=d.bnp.clone()
+    s.fields[21]=d.prior.clone()
+    s.confirmed=false
+    s.assess.current=d.clone()
+}
+priv fn choose_score(mut s:Desk,idx:u64){
+    if idx==assess_index(s) || idx>6{return}
+    let now=score_snapshot(s)
+    let next=ScoreForm{tool:idx}
+    for i in 0..s.assess.saved.len(){
+        if s.assess.saved[i].tool==idx {
+            next=s.assess.saved.remove(i) ?? return
+            break
+        }
+    }
+    if used_score(now){s.assess.saved.push(move now)}
+    load_score(mut s,next)
+}
+priv fn mse_labels()->Vec<str>{
+    ["Appearance / behavior","Psychomotor activity","Speech","Mood (reported)","Affect (observed)",
+     "Thought process","Thought content","Perception","Orientation (A&O)","Attention / memory",
+     "Alertness","Insight / judgment","Safety observations / response","MSE documentation status",
+     "Information source / interpreter","Baseline / confounders","Direct statements / supporting examples"]
+}
+priv fn context_labels()->Vec<str>{["Assessment time","Time certainty","Assessment context","Limitations / reasons for untestable items"]}
+priv fn assessment_bottom(mut p:Page,s:Desk,complete:bool){
+    let labels=context_labels()
+    for i in 0..labels.len() {
+        let opts:Vec<str>=if i==1 {["","Actual","Estimated"]}else{[]}
+        field(mut p,labels[i],exam_field(s.assess.current.values,i+17),"assess:v:${i+17}",opts)
+    }
+    pair(mut p,"Reset inputs","confirm:resetScore",if complete{"Record result"}else{"Save pending"},if complete{"recordScore"}else{"assess:pending"})
+    if !s.assess.saved.is_empty() {
+        heading(mut p,"Other drafts")
+        let list=reason.tools()
+        list.push("MSE")
+        for form in s.assess.saved{full(mut p,list[form.tool],"assess:switch:${form.tool}",0)}
+    }
+}
+priv fn mental_status(mut p:Page,s:Desk){
+    let labels=mse_labels()
+    let vals=s.assess.current.values
+    let domains:u64=0
+    for i in 0..labels.len() {
+        let value=exam_field(vals,i)
+        if !value.is_empty() && i<13{domains+=1}
+        let opts:Vec<str>=if i==13{["","In progress","Complete","Unable to assess"]}else{[]}
+        field(mut p,labels[i],value,"assess:v:$i",opts)
+    }
+    paragraph(mut p,"$domains of 13 domains recorded. No numeric total.",true)
+    assessment_bottom(mut p,s,domains>0 && exam_field(vals,13)=="Complete")
+}
+
+priv fn assessment_event(mut s:Desk,r:Request,mut f:Frame){
+    let a=r.act
+    let idx=assess_index(s)
+    if a=="tool" || a.starts_with("assess:switch:"){
+        choose_score(mut s,if a=="tool"{r.index}else{to_index(a[14..].clone())})
+        f.reset=true
+        return
+    }
+    if a=="confirm:resetScore"{load_score(mut s,ScoreForm{tool:idx});f.reset=true;return}
+    if a.starts_with("assess:v:"){
+        let i=to_index(a[9..].clone())
+        if i<21{exam_set(mut s.assess.current.values,i,r.value)}
+        return
+    }
+    if a=="assess:edit" {
+        let old=chart.lookup(s.c,s.edit) ?? return
+        if !is_assessment(old){return}
+        let d=std.json.decode<ScoreForm>(old.structured) ?? return
+        choose_score(mut s,d.tool)
+        if used_score(score_snapshot(s)){
+            f.notice="Finish or reset the active assessment draft first."
+        }else{
+            d.target=old.id
+            d.revision=chart.revisions(s.c,old.id).len()
+            load_score(mut s,d)
+        }
+        navigate(mut s,"Scores",mut f)
+        return
+    }
+    if a!="recordScore" && a!="assess:pending"{return}
+    let d=score_snapshot(s)
+    let parts:Vec<str>=[]
+    let name:str="MSE"
+    let pending=a=="assess:pending"
+    if idx==6 {
+        let labels=mse_labels()
+        let domains:u64=0
+        for i in 0..labels.len(){
+            let value=exam_field(d.values,i)
+            if !value.is_empty(){
+                parts.push("${labels[i]} · $value")
+                if i<13{domains+=1}
+            }
+        }
+        let status=exam_field(d.values,13)
+        if status=="Unable to assess" && exam_field(d.values,20).is_empty() {f.notice="Record the assessment limitations.";return}
+        if domains==0 && status!="Unable to assess" {f.notice="Document at least one domain.";return}
+        pending=status!="Complete" || domains==0
+    }else{
+        let result=score(s)
+        if !pending && !result.complete {f.notice="Complete the assessment first.";return}
+        if d.picks.replace("0","").is_empty() && d.bnp.is_empty(){f.notice="Choose an observation first.";return}
+        name=reason.tools()[idx]
+        parts.push(result.label.clone())
+        parts.push(result.details.clone())
+        if result.applicable && !result.estimate.is_empty(){parts.push(result.estimate.clone())}
+    }
+    let labels=context_labels()
+    for i in 0..labels.len(){
+        let value=exam_field(d.values,i+17)
+        if !value.is_empty(){parts.push("${labels[i]} · $value")}
+    }
+    let detail=std.text.join(parts,"\n")
+    let data=std.json.encode(d)
+    if data.len()>131072 || detail.len()>65536 {f.notice="Shorten the assessment text.";return}
+    if d.target>0{
+        if chart.revisions(s.c,d.target).len()!=d.revision || !chart.amend(mut s.c,d.target,r.now,name,detail){f.notice="Source changed. Check the current assessment.";return}
+    }else{
+        let kind=if idx==6{"Mental status examination"}else{"Assessment"}
+        if chart.record_at(mut s.c,r.now,r.now,kind,name,detail,pending)==0 {f.notice="Draft retained.";return}
+    }
+    let last=s.c.events.len()-1
+    s.c.events[last].structured=move data
+    s.c.events[last].pending=pending
+    load_score(mut s,ScoreForm{tool:idx})
+    f.notice="Assessment recorded"
+    f.reset=true
+}

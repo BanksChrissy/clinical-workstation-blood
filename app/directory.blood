@@ -1,0 +1,194 @@
+namespace station
+
+// Local equirectangular plot of the Clark County v59 directory. Longitude
+// is scaled by cos(36.15 degrees). No routing, device location or network.
+@derive(std.Json)
+priv struct Directory {
+    area:str="Las Vegas area"
+    category:str="All sites"
+    selected:u64=0
+}
+
+priv struct SitePin {
+    x:u64
+    y:u64
+    members:Vec<u64>
+    color:str
+}
+
+priv fn directory_event(mut s:Desk,r:Request,mut f:Frame) {
+    if r.act=="dir:open" {
+        navigate(mut s,"Library",mut f)
+        s.section="Facilities"
+        s.item=0
+        s.offset=0
+        s.query=""
+        s.directory=Directory{}
+        return
+    }
+    if s.screen!="Library" || s.section!="Facilities" || s.item>0 {return}
+    if r.act=="dir:area" {
+        if r.value=="Las Vegas area" || r.value=="All locations" || r.value=="List only" {
+            s.directory.area=r.value.clone()
+        }
+    }else if r.act=="dir:type" {
+        if r.value=="All sites" || r.value=="Hospitals" || r.value=="Alternates" {
+            s.directory.category=r.value.clone()
+        }
+    }else if r.act.starts_with("dir:pin:") {
+        let i=std.num.parse_u64(r.act[8..]) ?? return
+        s.directory.selected=if s.directory.selected==i {0}else{i}
+        return
+    }
+    s.directory.selected=0
+}
+
+// Group overlapping screen markers. Keep each original document ID, including
+// colocated facilities. Resizing can split a cluster without changing its IDs.
+priv fn directory_pin(mut pins:Vec<SitePin>,x:u64,y:u64,id:u64,hospital:bool) {
+    for i in 0..pins.len() {
+        let a=pins[i].x
+        let b=pins[i].y
+        if std.num.max(a,x)-std.num.min(a,x)<30 && std.num.max(b,y)-std.num.min(b,y)<30 {
+            pins[i].members.push(id)
+            pins[i].color="#6355A0"
+            return
+        }
+    }
+    pins.push(SitePin{x,y,members:[id],color:if hospital {"#006F92"}else{"#067767"}})
+}
+
+priv fn directory_legend(mut p:Page,x:u64,y:u64,label:str,color:str) {
+    p.f.nodes.push(Node{k:"dot",x,y:y+5,w:11,h:11,fill:color.clone()})
+    text(mut p,x+16,y,88,22,label,12,600,"#4D6577")
+}
+
+priv fn directory(mut p:Page,s:Desk,docs:Vec<Document>) {
+    let view=s.directory
+    let left=p.x
+    let width=p.w
+    let compact=width<800
+    let y=p.y
+    let half=(width-10)/2
+    field_at(mut p,left,y,half,"Facility map",view.area,"dir:area",["Las Vegas area","All locations","List only"])
+    if view.area=="List only" {
+        text(mut p,left+half+16,y,half-6,64,"Map hidden",13,600,"#4D6577")
+        p.y+=72
+        return
+    }
+    field_at(mut p,left+half+10,y,half,"Map filter",view.category,"dir:type",["All sites","Hospitals","Alternates"])
+    p.y+=72
+    let top=p.y
+    let w=if compact {width}else{width*56/100}
+    let h=std.num.min(w,390)
+    let world=view.area=="All locations"
+    let west=if world {-115.36}else{-115.34}
+    let east=if world {-114.08}else{-114.82}
+    let north=if world {36.85}else{36.34}
+    let south=if world {35.90}else{35.92}
+    let scale=std.num.min((w-56).to_f64()/((east-west)*0.8075),(h-66).to_f64()/(north-south))
+    let x0=left.to_f64()+(w.to_f64()-(east-west)*0.8075*scale)/2.0
+    let y0=top.to_f64()+(h.to_f64()-(north-south)*scale)/2.0
+    box(mut p,left,top,w,h,"#FFFFFF",12)
+    for i in 1..6 {
+        box(mut p,left+i*w/6,top+8,1,h-16,"#DFE9ED",0)
+        box(mut p,left+8,top+i*h/6,w-16,1,"#DFE9ED",0)
+    }
+    text(mut p,left+12,top+5,w-65,20,"Clark County  /  NV",12,600,"#4D6577")
+    text(mut p,left+w-48,top+5,44,20,"N  ↑",13,700,"#173648")
+    let pins:Vec<SitePin>=[]
+    let plotted:u64=0
+    let missing:u64=0
+    let outside:u64=0
+    for i in 0..docs.len() {
+        let d=docs[i]
+        if !matches("${d.title} ${d.sub} ${d.tags}",s.query) {continue}
+        if (view.category=="Hospitals" && d.category!="hospital") ||
+            (view.category=="Alternates" && d.category!="alternate") {continue}
+        if !std.f64.is_finite(d.lat) || !std.f64.is_finite(d.lng) || d.lat==0.0 || d.lng==0.0 {
+            missing+=1
+            continue
+        }
+        if d.lat>north || d.lat<south || d.lng<west || d.lng>east {outside+=1;continue}
+        let x=(x0+(d.lng-west)*0.8075*scale).to_u64()
+        let cy=(y0+(north-d.lat)*scale).to_u64()
+        directory_pin(mut pins,x,cy,i+1,d.category=="hospital")
+        plotted+=1
+    }
+    let selected:Vec<u64>=[]
+    for pin in pins {
+        let id=pin.members[0]
+        let active=pin.members.contains(view.selected)
+        let count=pin.members.len()
+        if active {selected=pin.members.clone()}
+        let x=pin.x
+        let cy=pin.y
+        let act=if active {"dir:pin:0"}else{"dir:pin:$id"}
+        let size:u64=if count>1 {26}else{18}
+        if active {p.f.nodes.push(Node{k:"dot",x:x-15,y:cy-15,w:30,h:30,fill:"#E99235"})}
+        p.f.nodes.push(Node{k:"dot",x:x-size/2,y:cy-size/2,w:size,h:size,fill:pin.color.clone(),act:act.clone()})
+        let label=if count>1 {"$count"}else{""}
+        let offset:u64=if count>=10 {7}else{4}
+        p.f.nodes.push(Node{k:"text",x:x-offset,y:cy-13,w:offset+14,h:26,text:label,
+            size:12,weight:700,color:"#FFFFFF"})
+    }
+    let bar:u64=if world {20}else{5}
+    let length=(bar.to_f64()*scale/111.2).to_u64()
+    box(mut p,left+12,top+h-16,length,3,"#657886",0)
+    text(mut p,left+length+20,top+h-26,90,20,"≈ $bar km",12,600,"#4D6577")
+    p.y=top+h+4
+    directory_legend(mut p,left+2,p.y,"Hospital","#006F92")
+    directory_legend(mut p,left+w/3,p.y,"Alternate","#067767")
+    directory_legend(mut p,left+2*w/3,p.y,"Cluster","#6355A0")
+    p.y+=34
+    let bottom=p.y
+    if !compact {p.x=left+w+20;p.w=width-w-20;p.y=top}
+    heading(mut p,"$plotted on map")
+    if selected.is_empty() {
+        paragraph(mut p,"Select a marker to view facilities. Numbers group nearby sites.",false)
+    }else{
+        for id in selected {
+            let d=docs[id-1]
+            row(mut p,d.title,d.sub,"doc:$id")
+        }
+    }
+    if outside>0 {paragraph(mut p,"$outside outside this view. Choose All locations to include them.",true)}
+    if missing>0 {paragraph(mut p,"$missing without coordinates remain in the list.",true)}
+    paragraph(mut p,"Directory snapshot only. Verify availability, diversion and eligibility through official channels.",true)
+    p.x=left
+    p.w=width
+    p.y=std.num.max(bottom,p.y)+6
+}
+
+test "facility clusters preserve colocated IDs and exclude missing locations" {
+    let docs:Vec<Document>=[
+        Document{title:"One",sub:"",tags:"",body:"",lat:36.1,lng:-115.1,category:"hospital"},
+        Document{title:"Two",sub:"",tags:"",body:"",lat:36.1,lng:-115.1,category:"alternate"},
+        Document{title:"Missing",sub:"",tags:"",body:""},
+        Document{title:"Outside",sub:"",tags:"",body:"",lat:36.8,lng:-114.12,category:"hospital"}]
+    let s=blank(1)
+    let f=Frame{}
+    let r=Request{state:"",act:"dir:open",value:"",index:0,now:1,width:390,resource:"",payload:""}
+    s.item=3
+    s.query="old"
+    directory_event(mut s,r,mut f)
+    assert s.screen=="Library" && s.section=="Facilities" && s.item==0 && s.query==""
+    r.act="dir:pin:1"
+    directory_event(mut s,r,mut f)
+    for width in [360u64,910,1200,1440] {
+        let p=Page{width}
+        header(mut p,s,1)
+        let start=p.f.nodes.len()
+        directory(mut p,s,docs)
+        let rows:u64=0
+        let pins:u64=0
+        for i in start..p.f.nodes.len() {
+            let n=p.f.nodes[i]
+            if n.act.starts_with("doc:") {rows+=1}
+            if n.k=="dot" && n.act.starts_with("dir:pin:") {pins+=1}
+            assert n.x>=p.x && n.x+n.w<=p.x+p.w && n.y+n.h<=p.y
+        }
+        assert rows==2 && pins==1
+    }
+    assert s.c.events.is_empty()
+}

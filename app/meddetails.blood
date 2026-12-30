@@ -1,0 +1,188 @@
+namespace station
+
+priv fn med_extra_form(mut p:Page,m:MedRecord) {
+    let x=m.more
+    if m.status!="Ordered" && m.status!="Prepared" {
+        field(mut p,"Ordered dose / rate",m.order_text,"f:40",[])
+    }
+    drug_fields(mut p,"Concentration",x.concentration,"drug:x:c",[],
+        "Amount per mL",x.strength,"drug:x:cu",med_concentrations())
+    drug_fields(mut p,"Dose number",x.number,"drug:x:no",[],"Protocol version",x.protocol,"drug:x:protocol",[])
+    if m.status=="Administered" {
+        drug_fields(mut p,"Actual mL",x.volume,"drug:x:vol",[],"Site",x.site,"drug:x:site",[])
+        field(mut p,"Administration time · as documented",x.performed,"drug:x:time",[])
+    }
+    field(mut p,"Indication",x.indication,"drug:x:ind",[])
+    field(mut p,"Response / reassessment",x.response,"drug:x:response",[])
+    drug_fields(mut p,"Prescriber initials",x.prescriber,"drug:x:rx",[],"Check initials",x.check,"drug:x:check",[])
+    field(mut p,"Safety concern / adverse event",x.concern,"drug:x:concern",[])
+    drug_fields(mut p,"Time certainty",x.certainty,"drug:x:certainty",["","Actual","Estimated"],
+        "Recorder initials",x.recorder,"drug:x:recorder",[])
+    field(mut p,"Missing values",x.missing,"drug:x:missing",["","Unknown","Not measured","Not applicable"])
+}
+
+priv fn med_action(mut s:Desk,r:Request,mut f:Frame)->bool {
+    let a=r.act
+    let value=r.value.trim()
+    if a=="drug:all" {
+        if s.fields[32]!="" {return true}
+        s.med.quick=false
+        s.med.hot=""
+        f.reset=true
+    }else if a.starts_with("drug:hot:") {
+        let drug=a[9..].clone()
+        if s.med.quick && hot_meds().contains(drug) {s.med.hot=move drug;f.reset=true}
+    }else if a=="drug:given" || a=="drug:manual" || a.starts_with("drug:preset:") {
+        med_apply_shortcut(mut s,r,mut f)
+    }else if a=="drug:pin" {
+        let name=med_card_name(s.fields[32])
+        if !calc.meds().contains(name) {return true}
+        for i in 0..s.med.pins.len() {
+            if s.med.pins[i]==name {
+                let _=s.med.pins.remove(i) ?? return true
+                return true
+            }
+        }
+        s.med.pins.push(move name)
+    }else if a=="drug:identity" && s.med.edit>0 && value!=s.fields[32] {
+        if !calc.meds().contains(value) && !hot_meds().contains(value) && value!="Other" {return true}
+        // A new identity cannot inherit an actual administration or preset.
+        for i in 32..41 {if i!=38 {s.fields[i]=""}}
+        s.fields[42]=""
+        s.fields[43]=""
+        s.fields[32]=value.clone()
+        s.med.extra=MedDetails{}
+        med_unbind(mut s)
+        f.notice="Medication changed. Enter its details again."
+    }else if a=="drug:more" {
+        s.med.expanded=!s.med.expanded
+    }else if a=="drug:detach" {
+        // A correction describes an already recorded entry. Preserve the
+        // amended fields when detaching a historical calculation or preset.
+        if s.med.edit==0 && s.med.source=="Preset" {
+            for i in [34u64,35,36,42,43] {s.fields[i]=""}
+            s.med.extra=MedDetails{}
+        }
+        if s.med.edit==0 && s.med.source=="Calculation" {
+            s.fields[40]=""
+            s.med.extra.concentration=""
+            s.med.extra.strength=""
+        }
+        med_unbind(mut s)
+        s.fields[39]=""
+    }else if a.starts_with("drug:x:") {
+        s.fields[39]=""
+        match a {
+            "drug:x:c"=>s.med.extra.concentration=value.clone(),
+            "drug:x:cu"=>s.med.extra.strength=value.clone(),
+            "drug:x:no"=>s.med.extra.number=value.clone(),
+            "drug:x:protocol"=>s.med.extra.protocol=value.clone(),
+            "drug:x:vol"=>s.med.extra.volume=value.clone(),
+            "drug:x:site"=>s.med.extra.site=value.clone(),
+            "drug:x:time"=>s.med.extra.performed=value.clone(),
+            "drug:x:ind"=>s.med.extra.indication=value.clone(),
+            "drug:x:response"=>s.med.extra.response=value.clone(),
+            "drug:x:rx"=>s.med.extra.prescriber=value.clone(),
+            "drug:x:check"=>s.med.extra.check=value.clone(),
+            "drug:x:concern"=>s.med.extra.concern=value.clone(),
+            "drug:x:certainty"=>s.med.extra.certainty=value.clone(),
+            "drug:x:recorder"=>s.med.extra.recorder=value.clone(),
+            "drug:x:missing"=>s.med.extra.missing=value.clone(),
+            _=>()
+        }
+    }else{return false}
+    true
+}
+
+priv fn med_volume(mut p:Page,m:MedRecord) {
+    if m.delivery!="Bolus" || m.status!="Administered" || m.unit=="mL" || m.dose=="" ||
+        m.more.concentration=="" || m.more.strength=="" || !med_decimal(m.dose,false) ||
+        med_more_error(m.more)!="" || (m.source!="" && m.key!=med_evidence_key(m)) {return}
+    let cu=m.more.strength.split("/")
+    let report=calc.calculate(calc.Order{delivery:"Bolus",dose:m.dose.clone(),unit:m.unit.clone(),
+        amount:m.more.concentration.clone(),concentration_unit:cu[0].clone(),volume:"1"})
+    if !report.ok {paragraph(mut p,report.error,true);return}
+    if report.volume.len()>30 {paragraph(mut p,"Calculated volume exceeds display precision.",true);return}
+    paragraph(mut p,"Calculated volume   /   ${report.volume}. Document actual volume separately.",true)
+}
+
+// Exact sums for bounded, validated plain decimals. Group only by actual
+// bolus unit. Never merge rates, missing routes or differently named drugs.
+priv fn med_sum(values:Vec<str>)->str {
+    let total=std.bigint.BigInt.zero()
+    for value in values {
+        let parts=value.split(".")
+        let frac=if parts.len()>1 {parts[1].clone()}else{""}
+        let digits="${parts[0]}$frac${std.text.repeat("0",30-frac.len())}"
+        let addend=std.bigint.BigInt.parse(digits) ?? return "Unavailable"
+        total=total.add(addend)
+    }
+    let raw="$total"
+    let padded=if raw.len()<31 {"${std.text.repeat("0",31-raw.len())}$raw"}else{raw.clone()}
+    let point=padded.len()-30
+    let end=padded.len()
+    while end>point && padded.byte(end-1)==48 {end-=1}
+    if end==point {return padded[0..point].clone()}
+    "${padded[0..point]}.${padded[point..end]}"
+}
+
+priv fn med_totals(mut p:Page,s:Desk,m:MedRecord) {
+    let name=med_identity(med_name(m))
+    if name=="" || m.context=="" || m.status=="Withheld" {return}
+    let count:u64=0
+    let excluded:u64=0
+    let units:Vec<str>=[]
+    let doses:Vec<Vec<str>>=[]
+    for e in chart.effective(s.c) {
+        if e.kind!="Medication" || e.structured=="" {continue}
+        let item=std.json.decode<MedRecord>(e.structured) ?? continue
+        if item.schema!="med-1" || med_identity(med_name(item))!=name || item.context!=m.context ||
+            item.status!="Administered" || item.delivery!="Bolus" {continue}
+        count+=1
+        if !med_decimal(item.dose,false) || item.unit.contains("/") || !calc.log_units().contains(item.unit) ||
+            !calc.routes().contains(item.route) {excluded+=1;continue}
+        if !units.contains(item.unit) {units.push(item.unit.clone());doses.push([])}
+        for i in 0..units.len() {
+            if units[i]==item.unit {doses[i].push(item.dose.clone())}
+        }
+    }
+    if count==0 {return}
+    let lines:Vec<str>=["$name · $count recorded bolus entries in this context"]
+    for i in 0..units.len() {lines.push("${med_sum(doses[i])} ${units[i]}")}
+    if excluded>0 {lines.push("$excluded incomplete excluded from totals.")}
+    lines.push("Saved Blood records only. Draft changes are excluded.")
+    paragraph(mut p,std.text.join(lines,"\n"),true)
+}
+
+test "only bounded plain decimals are used for exact administration totals" {
+    assert med_sum(["0.1","0.2","1.000"])=="1.3"
+    assert med_sum([".0003","12.0"])=="12.0003"
+    assert !med_decimal("1e3",false) && !med_decimal("1..2",false)
+    assert !med_decimal("0",false) && med_decimal("0",true)
+    assert med_identity("Epinephrine 0.1 mg/mL")=="Epinephrine"
+    assert med_identity("Lidocaine 2% lubricant")!="Lidocaine"
+}
+
+test "editing a preset unlinks stale evidence without erasing the correction" {
+    let s=example(1000000)
+    s.fields[15]="Measured"
+    test_drug_action(mut s,"drug:quick","")
+    test_drug_action(mut s,"drug:hot:Epinephrine","")
+    test_drug_action(mut s,"drug:preset:Epinephrine-Adult-arrest-IV:68:Measured","")
+    test_drug_action(mut s,"drug:save","")
+    let id=s.med.receipt
+    assert id>0
+    go(mut s,"Timeline")
+    s.edit=id
+    test_drug_action(mut s,"drug:edit","")
+    s.fields[35]="IO"
+    assert drug_draft(s).error!=""
+    test_drug_action(mut s,"drug:detach","")
+    assert drug_draft(s).error==""
+    test_drug_action(mut s,"drug:review","")
+    test_drug_action(mut s,"drug:save","")
+    let rows=chart.revisions(s.c,id)
+    assert rows.len()==2
+    assert rows[0].detail.contains("1 mg IV") && rows[1].detail.contains("IO")
+    assert !rows[1].detail.contains("Preset")
+}

@@ -1,0 +1,160 @@
+namespace station
+
+// The compact buttons open no dialogs. The full v59 answer is shown on the
+// selected row and is the only value persisted in the chart.
+priv fn primary_labels() -> Vec<str> {
+    ["Airway","Breathing","Circulation","Disability","Exposure / environment",
+     "Immediate threats / observations","Immediate care already performed (summary)","Examination limitations"]
+}
+
+priv fn primary_options(i: u64) -> Vec<str> {
+    match i {
+        0 => ["Not assessed","Patent on examination","Threatened / compromised","Obstructed","Uncertain"],
+        1 => ["Not assessed","Adequate on examination","Increased effort","Inadequate ventilation","Apnea / gasping","Uncertain"],
+        2 => ["Not assessed","Perfusion adequate on examination","Poor perfusion / suspected shock","Major bleeding","Pulseless","Uncertain"],
+        3 => ["Not assessed","At reported baseline","Altered mental status","Focal deficit","Unresponsive","Uncertain"],
+        4 => ["Not assessed","No immediate threat identified on examination","Injury or exposure identified","Temperature concern","Uncertain"],
+        _ => []
+    }
+}
+
+priv fn primary_buttons(i: u64) -> Vec<str> {
+    match i {
+        0 => ["—","Patent","Threatened","Obstructed","Unsure"],
+        1 => ["—","Adequate","↑ effort","Inadequate","Apnea / gasp","Unsure"],
+        2 => ["—","Adequate","Poor flow","Major bleed","Pulseless","Unsure"],
+        3 => ["—","Baseline","Altered","Focal deficit","Unresponsive","Unsure"],
+        4 => ["—","No threat","Injury / exposure","Temperature","Unsure"],
+        _ => []
+    }
+}
+
+priv fn primary_count(picks: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..5 { if reason.picked(picks,i) > 0 { n += 1 } }
+    n
+}
+
+@derive(std.Json)
+priv struct SurveyRecord {
+    airway: str
+    breathing: str
+    circulation: str
+    disability: str
+    exposure: str
+    observations: str
+    care: str
+    limits: str
+}
+
+priv fn primary_record(mut s: Desk, now: u64, mut f: Frame) {
+    let values: Vec<str> = []
+    let lines: Vec<str> = []
+    let labels = primary_labels()
+    let picks = s.exam.primary
+    let count = primary_count(picks)
+    if count == 0 && !exam_any(s.exam.notes) {
+        f.notice = "Choose an observation or enter a note first."
+        return
+    }
+    for i in 0..8 {
+        let value = if i < 5 {primary_options(i)[reason.picked(picks,i)].clone()}else{exam_field(s.exam.notes,i-5)}
+        if !value.is_empty() { lines.push("${labels[i]}: $value") }
+        values.push(move value)
+    }
+    let record = SurveyRecord { airway:values[0].clone(), breathing:values[1].clone(),
+        circulation:values[2].clone(), disability:values[3].clone(), exposure:values[4].clone(),
+        observations:values[5].clone(), care:values[6].clone(), limits:values[7].clone() }
+    if exam_save(mut s, now, "Primary survey", "Primary survey · ABCDE · $count/5",
+                 std.text.join(lines,"\n"), std.json.encode(record), mut f) {
+        s.exam.primary = ""
+        s.exam.notes = []
+        f.reset = true
+    }
+}
+
+priv fn primary_page(mut p: Page, s: Desk) {
+    let picks = s.exam.primary
+    let n = primary_count(picks)
+    let labels = primary_labels()
+    heading(mut p, "Primary survey  ·  $n of 5")
+    paragraph(mut p, "— means not assessed. Partial surveys keep missing observations explicit.", true)
+    for i in 0..5 {
+        let opts = primary_options(i)
+        let chosen = reason.picked(picks,i)
+        let letter = "ABCDE"[i..i+1]
+        let name = "$letter   ${labels[i]}"
+        if p.w >= 710 {
+            let x = p.x
+            let y = p.y
+            let w = p.w
+            text(mut p,x,y,246,29,name,16,700,"#173648")
+            text(mut p,x+246,y,w-246,29,opts[chosen],14,500,"#4D6577")
+            p.y += 34
+            exam_grid(mut p, primary_buttons(i), opts.len(), "exam:abc:$i:", chosen)
+        } else {
+            field(mut p, name, opts[chosen], "exam:primary:$i", opts)
+        }
+    }
+    for i in 0..3 { field(mut p, labels[i+5], exam_field(s.exam.notes,i), "exam:note:$i", []) }
+    pair(mut p,"Clear survey","confirm:exam:primary","Record survey","exam:saveSurvey")
+    let effective = chart.effective(s.c)
+    for i in 0..effective.len() {
+        let e = effective[effective.len()-1-i]
+        if e.kind == "Primary survey" {
+            row(mut p, "Last survey · ${chart.clock_utc(e.t)} UTC", e.label, "open:${e.id}")
+            paragraph(mut p,e.detail,true)
+            break
+        }
+    }
+    pair(mut p,"Vitals","go:Vitals","Focused exam","exam:tab:0")
+}
+
+// v59 primaryMappings / primaryContexts. Offer links back to the matching
+// presentation. Following a link never asserts or overwrites a finding.
+priv fn survey_links(mut p: Page, s: Desk) {
+    let events = chart.effective(s.c)
+    for i in 0..events.len() {
+        let e = events[events.len()-1-i]
+        if e.kind != "Primary survey" { continue }
+        let a = std.json.decode<SurveyRecord>(e.structured) ?? return
+        let actions: Vec<u64> = []
+        let titles: Vec<str> = []
+        if a.airway == "Threatened / compromised" || a.airway == "Obstructed" {
+            actions.push(0)
+            titles.push(a.airway.clone())
+        }
+        if a.breathing == "Inadequate ventilation" {
+            actions.push(7)
+            titles.push(a.breathing.clone())
+        } else if a.breathing == "Increased effort" || a.breathing == "Apnea / gasping" {
+            actions.push(1)
+            titles.push(a.breathing.clone())
+        }
+        if a.circulation == "Poor perfusion / suspected shock" || a.circulation == "Major bleeding" {
+            actions.push(3)
+            titles.push(a.circulation.clone())
+        } else if a.circulation == "Pulseless" {
+            actions.push(5)
+            titles.push(a.circulation.clone())
+        }
+        if a.disability == "Altered mental status" || a.disability == "Unresponsive" || a.disability == "Focal deficit" {
+            actions.push(if a.disability == "Focal deficit" {6}else{7})
+            titles.push(a.disability.clone())
+        }
+        if a.exposure == "Injury or exposure identified" {
+            actions.push(15)
+            titles.push(a.exposure.clone())
+        }
+        if !actions.is_empty() {
+            heading(mut p, "From survey · ${chart.clock_utc(e.t)} UTC")
+            paragraph(mut p, "Open a related presentation. No findings are preselected.",true)
+            let gates = reason.gates()
+            for j in 0..actions.len() {
+                let gate = actions[j]
+                row(mut p,titles[j],gates[gate],"exam:gate:$gate")
+            }
+        }
+        return
+    }
+}

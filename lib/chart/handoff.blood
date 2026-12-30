@@ -12,8 +12,7 @@ pub fn summary(c: Chart) -> str {
 
 priv fn latest_only(kind: str) -> bool {
     kind == "Patient history" || kind == "Primary survey" || kind == "Vitals" ||
-    kind == "Clinical reassessment" || kind == "Handoff / closure" || kind == "Narrative" ||
-    kind == "Handoff summary"
+    kind == "Clinical reassessment" || kind == "Handoff / closure" || kind == "Narrative"
 }
 
 pub fn timer_event(kind: str) -> bool {
@@ -40,9 +39,10 @@ pub fn handoff(c: Chart) -> str {
         if e.pending { pending += 1 }
     }
     for e in rows {
-        if timer_event(e.kind) || (latest_only(e.kind) && (latest.get_cloned(e.kind) ?? 0) != e.id) { continue }
+        if e.kind == "Handoff summary" || timer_event(e.kind) || (latest_only(e.kind) && (latest.get_cloned(e.kind) ?? 0) != e.id) { continue }
         let line = "#${e.id}  ${clock_utc(e.t)} UTC  ${e.label}"
         if !e.detail.trim().is_empty() { line.push(" — ${e.detail}") }
+        if e.link>0 {line.push(" [linked to #${e.link}]")}
         if !e.author.is_empty() { line.push(" [${e.author}]") }
         if e.pending { line.push(" [incomplete]") }
         lines.push(move line)

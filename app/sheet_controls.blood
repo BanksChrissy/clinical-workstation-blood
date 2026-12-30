@@ -1,0 +1,99 @@
+namespace station
+
+priv fn sheet_utc(now: u64) -> str {
+    if now >= 253402300800000 { return "" }
+    let days = now / 86400000
+    let year: u64 = 1970
+    while true {
+        let length: u64 = if sheet_leap(year) { 366 } else { 365 }
+        if days < length { break }
+        days -= length
+        year += 1
+    }
+    let feb: u64 = if sheet_leap(year) { 29 } else { 28 }
+    let months: Vec<u64> = [31, feb, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    let m: u64 = 0
+    while days >= months[m] { days -= months[m]; m += 1 }
+    let month = if m < 9 { "0${m+1}" } else { "${m+1}" }
+    let day = if days < 9 { "0${days+1}" } else { "${days+1}" }
+    "$year-$month-$day ${chart.clock_utc(now)}"
+}
+
+priv fn sheet_pick(spec: SheetField, current: str, value: str) -> str {
+    if !spec.multi { return if value == current { "" } else { value.clone() } }
+    let items: Vec<str> = []
+    let custom: Vec<str> = []
+    for part in current.split(";") {
+        let text = part.trim()
+        if spec.choices.contains(text) { items.push(move text) }
+        else { custom.push(part.clone()) }
+    }
+    let result: Vec<str> = []
+    for option in spec.choices {
+        if (option == value) != items.contains(option) { result.push(option.clone()) }
+    }
+    let note = std.text.join(custom, ";").trim()
+    if !note.is_empty() { result.push(move note) }
+    std.text.join(result, "; ")
+}
+
+priv fn sheet_suggestions(mut p: Page, spec: SheetField, i: u64, value: str, quick: bool) {
+    if spec.kind == "datetime-local" {
+        pair(mut p, "Clear time", "sheet:timeclear:$i", "Now · UTC", "sheet:now:$i")
+        return
+    }
+    let choices = if spec.choices.is_empty() && quick && spec.opts.len() <= 9 { spec.opts.clone() } else { spec.choices.clone() }
+    if choices.is_empty() { return }
+    let longest: u64 = 0
+    for choice in choices { longest = std.num.max(longest, choice.len()) }
+    let cols = std.num.clamp((p.w + 8) / (longest * 8 + 32), 1, 4)
+    let width = (p.w + 8) / cols - 8
+    let top = p.y
+    let left = p.x
+    let n: u64 = 0
+    for j in 0..choices.len() {
+        let name = choices[j]
+        if name.is_empty() || name == "Not recorded" { continue }
+        let selected = if spec.multi { value.split("; ").contains(name) } else { name == value }
+        button(mut p, left + (n % cols) * (width + 8), top + n / cols * 50, width,
+            name, "sheet:pick:$i:$j", if selected { 1 } else { 0 })
+        n += 1
+    }
+    p.y += (n + cols - 1) / cols * 50
+}
+
+test "worksheet UTC shortcut formats elapsed days without local conversions" {
+    assert sheet_utc(0) == "1970-01-01 00:00:00"
+    assert sheet_utc(1709210096000) == "2024-02-29 12:34:56"
+    assert sheet_datetime(sheet_utc(1800000000000)) == .Some(1800000000000)
+}
+
+test "multiple selection preserves free text through repeated toggles" {
+    let field = SheetField { section: "Demo", label: "Tags", kind: "text", opts: [],
+        choices: ["Alpha", "Beta"], multi: true, hint: "", low: "", high: "" }
+    let selected = sheet_pick(field, "First; second", "Beta")
+    assert selected == "Beta; First; second"
+    let both = sheet_pick(field, selected, "Alpha")
+    assert both == "Alpha; Beta; First; second"
+    assert sheet_pick(field, both, "Beta") == "Alpha; First; second"
+}
+
+test "worksheet names and values never relabel across incompatible forms" {
+    let a = SheetField { section:"Test", label:"Field A", kind:"text", opts:[], hint:"", low:"", high:"" }
+    let b = SheetField { section:"Test", label:"Field B", kind:"text", opts:[], hint:"", low:"", high:"" }
+    let newer = FormSpec { title:"Example", sub:"Demo", fields:[b.clone(), a.clone()] }
+    let original = FormSpec { title:"Example", sub:"Demo", fields:[a.clone(), b.clone()] }
+    let draft = SheetDraft { area:"Treatment", title:"Example", values:["First", "Second"] }
+    let .Some(layout) = sheet_layout(original, draft) else { assert false; return }
+    let s = Desk { screen:"Treatment", worksheet:1 }
+    let frame = Frame {}
+    let r = Request {state:"", act:"sheet:record", now:123, width:360, value:"", index:0, resource:"", payload:""}
+    assert sheet_save(mut s, draft, layout, r, mut frame)
+    assert sheet_schema_matches(s.c, original, 1)
+    assert !sheet_schema_matches(s.c, newer, 1)
+    sheet_reopen(mut s, 1, mut frame)
+    assert chart.retime(mut s.c, 1, 135, 105)
+    let edit = s.sheets.drafts[0].clone()
+    assert !sheet_save(mut s, edit, layout, r, mut frame)
+    assert s.c.events.len() == 2
+}

@@ -41,7 +41,7 @@ priv fn dispatch(data:str)->str {
         },
         "Treatment"|"Operations"=>{
             p.f.resource=s.screen.clone()
-            if r.resource==s.screen {sheets(mut p,s,r.payload)}
+            if r.resource==s.screen {sheets(mut p,mut s,r.payload)}
         },
         "Medication"|"Calculator"=>drugs(mut p,s),
         _=>overview(mut p,s)

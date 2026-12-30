@@ -1,0 +1,161 @@
+namespace station
+
+// Same patient-side IDs and regions as v59 app.mjs. Coordinates are local to
+// the 300 by 540 drawing. The back mirrors only x, never the stored region.
+priv fn body_ids() -> Vec<str> {
+    ["head","neck","chest","abdomen","pelvis","right-arm","left-arm","right-hand",
+     "left-hand","right-leg","left-leg","right-foot","left-foot"]
+}
+
+priv fn body_labels(back: bool) -> Vec<str> {
+    ["Head","Neck",if back {"Upper back"}else{"Chest"},
+     if back {"Lower back"}else{"Abdomen"},if back {"Buttocks / pelvis"}else{"Pelvis"},
+     "Right arm","Left arm","Right hand","Left hand","Right leg","Left leg","Right foot","Left foot"]
+}
+
+priv fn body_findings() -> Vec<str> {
+    ["No abnormality noted","Pain","Tenderness","Swelling","Bleeding",
+     "Bruising","Deformity","Skin change","Other finding","Not assessed"]
+}
+
+priv fn body_polygon(id: u64) -> Vec<u64> {
+    match id {
+        0 => [150,18,140,19,133,23,128,30,126,40,126,49,128,58,131,66,
+              136,72,143,76,150,78,157,76,164,72,169,66,172,58,174,49,
+              174,40,172,30,167,23,160,19],
+        1 => [138,78,162,78,165,100,135,100],
+        2 => [135,100,165,100,193,111,182,177,118,177,107,111],
+        3 => [118,181,182,181,181,233,119,233],
+        4 => [119,237,181,237,190,276,151,288,110,276],
+        5 => [103,112,115,180,91,258,65,249,82,176,83,121],
+        6 => [197,112,217,121,218,176,235,249,209,258,185,180],
+        7 => [64,253,90,262,84,292,70,307,52,297,50,281],
+        8 => [236,253,250,281,248,297,230,307,216,292,210,262],
+        9 => [111,281,147,292,141,376,136,474,108,474,105,373],
+        10 => [153,292,189,281,195,373,192,474,164,474,159,376],
+        11 => [108,479,136,479,135,511,98,517,92,503],
+        12 => [164,479,192,479,208,503,202,517,165,511],
+        _ => []
+    }
+}
+
+@derive(std.Json)
+priv struct PhysicalObservation {
+    region_id: str
+    part: str
+    view: str
+    finding: str
+    detail: str = ""
+}
+
+priv fn body_side(back: bool) -> str { if back {"Posterior"}else{"Anterior"} }
+
+priv fn body_record(mut s: Desk, choice: u64, now: u64, mut f: Frame) {
+    let id = s.exam.part
+    let choices = body_findings()
+    if id >= 13 || choice >= choices.len() { return }
+    let back = s.exam.back
+    let item = PhysicalObservation { region_id: body_ids()[id].clone(), part: body_labels(back)[id].clone(),
+        view: body_side(back), finding: choices[choice].clone(), detail: s.exam.detail.clone() }
+    let title = "${item.part} · ${item.view}"
+    let note = if item.detail.is_empty() {item.finding.clone()} else {"${item.finding} · ${item.detail}"}
+    if exam_save(mut s, now, "Physical assessment", title, note, std.json.encode(item), mut f) {
+        s.exam.part = 13
+        s.exam.detail = ""
+        f.reset = true
+        f.notice = "$title · ${item.finding} recorded"
+    }
+}
+
+priv fn body_latest(c: chart.Chart, back: bool) -> Vec<str> {
+    let ids = body_ids()
+    let latest = Vec.filled<str>(ids.len(), "")
+    let view = body_side(back)
+    for e in chart.effective(c) {
+        if e.kind != "Physical assessment" || e.structured.is_empty() { continue }
+        let data = std.json.decode<PhysicalObservation>(e.structured) ?? continue
+        if data.view != view || !body_findings().contains(data.finding) { continue }
+        for i in 0..ids.len() {
+            if ids[i] == data.region_id {
+                latest[i] = "${data.finding} · ${chart.clock_utc(e.t)}"
+            }
+        }
+    }
+    latest
+}
+
+priv fn body_map(mut p: Page, s: Desk, latest: Vec<str>) {
+    let back = s.exam.back
+    let labels = body_labels(back)
+    let x = p.x + (p.w - 300)/2
+    let y = p.y
+    box(mut p, x, y, 300, 540, "#FFFFFF", 14)
+    text(mut p, x+24, y+20, 48, 28, if back {"L"}else{"R"}, 20, 700, "#495F70")
+    text(mut p, x+258, y+20, 32, 28, if back {"R"}else{"L"}, 20, 700, "#495F70")
+    for i in 0..labels.len() {
+        let recorded = !latest[i].is_empty()
+        let poly = body_polygon(i)
+        let points: Vec<f64> = []
+        let left = x+300
+        let top = y+540
+        let right = x
+        let bottom = y
+        for j in 0..(poly.len()/2) {
+            let u = x + if back {300-poly[2*j]}else{poly[2*j]}
+            let v = y + poly[2*j+1]
+            left = std.num.min(left, u)
+            top = std.num.min(top, v)
+            right = std.num.max(right, u)
+            bottom = std.num.max(bottom, v)
+            points.push(u.to_f64())
+            points.push(v.to_f64())
+        }
+        let fill = if recorded {if s.dark {"#8067BE"}else{"#C6B6F2"}} else if s.dark {"#305366"}else{"#D4E7EF"}
+        let color = if recorded {"#6355A0"}else if s.dark {"#83ACBE"}else{"#63889D"}
+        p.f.nodes.push(Node {k:"poly", x:left, y:top, w:right-left, h:bottom-top,
+            text:labels[i].clone(), sub:latest[i].clone(), act:"exam:region:$i", fill, color, points:move points})
+    }
+    p.y += 550
+}
+
+priv fn body_page(mut p: Page, s: Desk) {
+    let back = s.exam.back
+    let labels = body_labels(back)
+    let latest = body_latest(s.c, back)
+    let id = s.exam.part
+    if id < 13 {
+        heading(mut p, "${labels[id]} · ${body_side(back)}")
+        if !latest[id].is_empty() { paragraph(mut p, "Last entry · ${latest[id]} UTC", true) }
+        paragraph(mut p, "Tap one finding to record it immediately for this region and side only.", false)
+        field(mut p, "Optional location or detail", s.exam.detail, "exam:detail", [])
+        let choices = body_findings()
+        let cols: u64 = if p.w >= 770 {3}else if p.w >= 420 {2}else{1}
+        exam_grid(mut p, choices, cols, "exam:body:", 99)
+        if s.exam.detail.is_empty() {
+            full(mut p, "Back to map", "exam:region:13", 0)
+        }else{
+            full(mut p, "Discard detail and return", "confirm:exam:cancel", 3)
+        }
+        return
+    }
+    exam_grid(mut p, ["Front", "Back"], 2, "exam:side:", if back {1}else{0})
+    paragraph(mut p, "R and L are the patient’s sides. Purple shows a recorded entry on this view. Select a region on the map or list.", true)
+    let x = p.x
+    let y = p.y
+    let w = p.w
+    let wide = w >= 630
+    if wide { p.w = 310 }
+    body_map(mut p, s, latest)
+    if wide { p.x = x+324; p.w = w-324; p.y = y }
+    let cols: u64 = if p.w >= 560 {2}else{1}
+    let cell = (p.w+8)/cols-8
+    for i in 0..labels.len() {
+        let sub = if latest[i].is_empty() {"Not documented"} else {"${latest[i]} UTC"}
+        p.f.nodes.push(Node { k:"row", x:p.x+(i%cols)*(cell+8), y:p.y, w:cell, h:58,
+            text:labels[i].clone(), sub, act:"exam:region:$i", fill:"#FFFFFF" })
+        if i%cols == cols-1 || i+1 == labels.len() { p.y += 66 }
+    }
+    p.x = x
+    p.w = w
+    p.y = std.num.max(y+550, p.y)
+}

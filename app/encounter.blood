@@ -1,17 +1,24 @@
 namespace station
 
 priv fn patient(mut p:Page,s:Desk) {
-    paragraph(mut p,"Use a fictional case ID. Leave unknown values blank.",true)
-    field(mut p,"Case title",s.c.title,"title",[])
+    paragraph(mut p,"Fictional cases only. Leave unknowns blank.",true)
+    let x=p.x
+    let w=(p.w-10)/2
+    let y=p.y
+    field_at(mut p,x,y,w,"Case title",s.c.title,"title",[])
+    field_at(mut p,x+w+10,y,w,"Recorder",s.c.recorder,"recorder",[])
+    p.y+=72
     field(mut p,"Presenting concern",s.c.complaint,"complaint",[])
-    field(mut p,"Age in years",s.c.age,"age",[])
-    field(mut p,"Patient group",s.group,"group",["Unspecified","Adult","Pediatric"])
-    field(mut p,"Sex",s.c.sex,"sex",["","Female","Male","Intersex","Unknown"])
-    field(mut p,"Weight  /  kg",s.c.weight,"weight",[])
+    let top=p.y
+    field_at(mut p,x,top,w,"Age · years",s.c.age,"age",[])
+    field_at(mut p,x+w+10,top,w,"Patient group",s.group,"group",["Unspecified","Adult","Pediatric"])
+    field_at(mut p,x,top+72,w,"Sex",s.c.sex,"sex",["","Female","Male","Intersex","Unknown"])
+    field_at(mut p,x+w+10,top+72,w,"Weight · kg",s.c.weight,"weight",[])
+    p.y+=144
     field(mut p,"History",s.c.history,"history",[])
     field(mut p,"Allergies",s.c.allergies,"allergies",[])
     field(mut p,"Home medications",s.c.medications,"medications",[])
-    field(mut p,"Simulation recorder",s.c.recorder,"recorder",[])
+    crew(mut p,s)
     pair(mut p,"Overview","go:Overview","Add vitals","go:Vitals")
 }
 
@@ -20,11 +27,23 @@ priv fn vitals(mut p:Page,s:Desk) {
         "EtCO₂ · mmHg","Temperature · °C","Pain · 0–10","Glucose","Glucose units","Oxygen device",
         "Flow · L/min","MAP · mmHg","Refill · seconds","GCS · Eye","GCS · Verbal","GCS · Motor","Notes"]
     let vals=vital_values(s.vit)
-    let n:u64=if p.w>=800 {4}else if p.w>=560 {3}else{2}
+    let n:u64=if p.w>=560 {3}else{2}
     let w=(p.w+10)/n-10
     let x=p.x
+    pair(mut p,if s.trend{"Enter vitals"}else{"Trends"},"trend","Scores","go:Scores")
+    if s.trend {trends(mut p,s);return}
     if s.vital_edit>0 {heading(mut p,"Amend vital set #${s.vital_edit}")}
     for i in 0..labels.len() {
+        if i==6 {
+            if !s.expanded_vitals && s.vital_edit==0 {
+                let more:u64=0
+                for j in 6..vals.len() {if !vals[j].is_empty(){more+=1}}
+                let label=if more>0 {"More measurements  ·  $more entered"}else{"More measurements  ·  GCS, glucose, O₂"}
+                full(mut p,label,"expandVitals",0)
+                break
+            }
+            if s.vital_edit==0 {full(mut p,"Fewer measurements","expandVitals",0)}
+        }
         let choices:Vec<str>=match i {
             9=>["","mg/dL","mmol/L"],14=>["","1","2","3","4","NT"],15=>["","1","2","3","4","5","NT"],
             16=>["","1","2","3","4","5","6","NT"],_=>[]
@@ -33,6 +52,7 @@ priv fn vitals(mut p:Page,s:Desk) {
         field_at(mut p,x+(i%n)*(w+10),y,w,labels[i],vals[i],"v:$i",choices)
         if (i+1)%n==0 || i+1==labels.len() {p.y+=72}
     }
+    if s.linked>0 {full(mut p,"Unlink event #${s.linked}","unlink",0)}
     let gcs=calc.gcs_total(s.vit.eye,s.vit.verbal,s.vit.motor)
     if !gcs.is_empty() {heading(mut p,"GCS   $gcs")}
     let save=if s.vital_edit>0 {"Save changes"}else{"Record vitals"}
@@ -56,7 +76,7 @@ priv fn metrics(mut p:Page, events:Vec<chart.Event>) {
     let w=(p.w+12)/cols-12
     let names:Vec<str>=["Heart rate","SpO₂","Blood pressure","Respirations"]
     let colors:Vec<str>=["#B94750","#006F92","#6355A0","#067767"]
-    let units:Vec<str>=["bpm","%","mmHg · systolic trend","breaths/min"]
+    let units:Vec<str>=["bpm","%","mmHg · systolic","breaths/min"]
     for i in 0..4 {
         let x=p.x+(w+12)*(i%cols)
         let y=p.y
@@ -81,14 +101,14 @@ priv fn metrics(mut p:Page, events:Vec<chart.Event>) {
         for j in 0..points.len() {
             points[j]=if hi>lo {(points[j]-lo)/(hi-lo)}else{0.5}
         }
-        box(mut p,x,y,w,143,"#FFFFFF",12)
-        text(mut p,x+16,y+11,w-24,22,names[i],14,600,"#495F70")
-        text(mut p,x+15,y+34,w-20,38,t,if w<185{26}else{30},750,colors[i])
-        text(mut p,x+16,y+72,w-20,18,units[i],11,500,"#4D6577")
+        box(mut p,x,y,w,118,"#FFFFFF",12)
+        text(mut p,x+13,y+7,w-18,20,names[i],13,600,"#495F70")
+        text(mut p,x+12,y+26,w-16,32,t,if w<185{24}else{28},750,colors[i])
+        text(mut p,x+13,y+57,w-17,17,units[i],12,500,"#4D6577")
         if points.len()>1 {
-            p.f.nodes.push(Node{k:"plot",x:x+17,y:y+102,w:w-34,h:24,color:colors[i].clone(),points:move points})
-        }else{text(mut p,x+16,y+97,w-22,30,"Awaiting trend",12,400,"#657886")}
-        if (i+1)%cols==0 {p.y+=155}
+            p.f.nodes.push(Node{k:"plot",x:x+17,y:y+84,w:w-34,h:21,color:colors[i].clone(),points:move points})
+        }else{text(mut p,x+13,y+80,w-15,24,"Awaiting trend",12,400,"#657886")}
+        if (i+1)%cols==0 {p.y+=128}
     }
 }
 
@@ -96,7 +116,9 @@ priv fn timeline_row(mut p:Page,e:chart.Event) {
     let time=chart.clock_utc(e.t)
     let name=if e.pending {"Pending  ·  ${e.label}"}else{e.label.clone()}
     let desc=if e.detail.is_empty(){e.kind.clone()}else{e.detail.clone()}
-    row(mut p,"$time     $name",desc,"open:${e.id}")
+    p.f.nodes.push(Node{k:"event",x:p.x,y:p.y,w:p.w,h:58,text:"$time     $name",sub:desc.clone(),
+        act:"open:${e.id}",fill:"#FFFFFF",color:if e.pending{"#9B3222"}else{"#142F40"}})
+    p.y+=64
 }
 
 priv fn overview(mut p:Page,s:Desk) {
@@ -108,28 +130,52 @@ priv fn overview(mut p:Page,s:Desk) {
     let age=if s.c.age.is_empty() {"Age unknown"}else{"${s.c.age} yr"}
     let kg=if s.c.weight.is_empty() {"Weight unknown"}else{"${s.c.weight} kg"}
     let sex=if s.c.sex.is_empty() {""}else{"${s.c.sex}   /   "}
-    box(mut p,x,y,w,91,"#DBEEE9",12)
-    text(mut p,x+18,y+12,w-112,32,title,if w>420{21}else{17},700,"#104F49")
-    text(mut p,x+18,y+44,w-38,30,"$age   /   $sex$kg",14,500,"#2F615E")
-    button(mut p,x+w-86,y+12,72,"Edit","go:Patient",1)
-    p.y+=102
-    heading(mut p,"Latest vitals")
+    box(mut p,x,y,w,74,"#DBEEE9",12)
+    text(mut p,x+15,y+9,w-94,27,title,if w>420{20}else{16},700,"#104F49")
+    text(mut p,x+15,y+36,w-32,25,"$age   /   $sex$kg",14,500,"#2F615E")
+    button(mut p,x+w-70,y+12,58,"Edit","go:Patient",1)
+    p.y+=86
+    let top=p.y
+    let stamp=if chart.latest_vitals(s.c) is .Some(_) {"Latest vitals"}else{"Vitals"}
+    text(mut p,x,top,w-90,35,stamp,18,700,"#173648")
+    button(mut p,x+w-83,top,83,"Trends","trend",0)
+    p.y+=52
     metrics(mut p,events)
-    let tabs:Vec<str>=["Add vitals","Workup","Treatment","Add note"]
-    let acts:Vec<str>=["go:Vitals","go:Workup","go:Treatment","note"]
-    let cols:u64=if w>600{4}else{2}
-    let bw=(w+12)/cols-12
-    for i in 0..4 {
+    let separate=w>815
+    let lower=p.y+4
+    p.y=lower
+    if separate {
+        p.w=(w*37)/100
+    }
+    let quick=p.w
+    heading(mut p,"Quick entry")
+    let tabs:Vec<str>=["Add vitals","Add note","Workup","ECG","Medication","Treatment","Field guide","Resus"]
+    let acts:Vec<str>=["go:Vitals","note","go:Workup","go:ECG","go:Medication","go:Treatment","guide:open","go:Resuscitation"]
+    let bw=(quick-10)/2
+    for i in 0..tabs.len() {
         let cy=p.y
-        button(mut p,x+(bw+12)*(i%cols),cy,bw,tabs[i],acts[i],if i==0{1}else{2})
-        if (i+1)%cols==0 {p.y+=54}
+        let style:u64=if i==7{3}else if i==0{1}else if i==1{2}else{0}
+        button(mut p,x+(bw+10)*(i%2),cy,bw,tabs[i],acts[i],style)
+        if i%2==1 {p.y+=53}
     }
     let pending=chart.pending_items(s.c).len()
-    if pending>0 {row(mut p,"$pending unfinished entries","Review the pending items","pending")}
-    heading(mut p,"Recent events  /  UTC")
-    if events.is_empty() {paragraph(mut p,"Record an observation or note to begin.",true)}
+    let unrecorded=draft_names(s).len()
+    if pending+unrecorded>0 {row(mut p,"Review unfinished work","$pending pending   /   $unrecorded drafts","reviewWork")}
+    if separate {full(mut p,"Prepare handoff","go:Handoff",2)}
+    let left=p.y
+    if separate {
+        p.x+=quick+22
+        p.w=w-quick-22
+        p.y=lower
+    }
+    heading(mut p,"Recent events   /   UTC")
+    if events.is_empty(){paragraph(mut p,"Record an observation or note to begin.",true)}
     for i in 0..std.num.min(events.len(),4) {timeline_row(mut p,events[events.len()-1-i])}
-    pair(mut p,"All events (${events.len()})","go:Timeline","Handoff","go:Handoff")
+    if separate {full(mut p,"All events (${events.len()})","go:Timeline",0)}
+    else {pair(mut p,"All events (${events.len()})","go:Timeline","Handoff","go:Handoff")}
+    p.y=std.num.max(left,p.y)
+    p.w=w
+    p.x=x
 }
 
 priv fn timeline(mut p:Page,s:Desk) {
@@ -137,16 +183,22 @@ priv fn timeline(mut p:Page,s:Desk) {
     if s.edit>0 {
         if chart.lookup(s.c,s.edit) is .Some(e) {
             heading(mut p,"Event #${e.id}   /   ${chart.clock_utc(e.t)} UTC")
-            paragraph(mut p,"${e.label}\n${e.detail}",false)
-            if e.kind=="Vitals" {full(mut p,"Edit vital set","editVitals",1)}
+            if is_assessment(e) {full(mut p,"Edit assessment","assess:edit",1)}
+            else if is_care(e) {full(mut p,"Edit record","care:edit",1)}
+            else if sheet_record(e) { full(mut p,"Edit worksheet","sheet:reopen",1) }
+            else if has_med(e) {med_timeline(mut p,e)}
+            else if e.kind=="Vitals" {full(mut p,"Edit vital set","editVitals",1)}
             else if !e.kind.starts_with("Run ") {
                 field(mut p,"Event title",s.fields[4],"f:4",[])
                 field(mut p,"Details",s.fields[5],"f:5",[])
                 full(mut p,"Save correction","amend",1)
             }
+            paragraph(mut p,"${e.label}\n${e.detail}",false)
+            full(mut p,"Reassess with linked vitals","reassess",0)
+            if e.link>0 {full(mut p,"View source #${e.link}","open:${e.link}",0)}
             field(mut p,"Minutes before current time",s.fields[6],"f:6",[])
             full(mut p,"Apply corrected time","retime",0)
-            if e.pending { full(mut p,"Mark reviewed","resolve",1) }
+            if e.pending && !is_care(e) && !is_assessment(e) && !sheet_record(e) && !has_med(e) { full(mut p,"Mark reviewed","resolve",1) }
             full(mut p,"Void event","confirm:void",3)
             full(mut p,"Close event","closeEdit",2)
             heading(mut p,"Revision history")
@@ -156,6 +208,12 @@ priv fn timeline(mut p:Page,s:Desk) {
             return
         }
     }
+    if events.is_empty() {
+        pair(mut p,"Add vitals","go:Vitals","Workup","go:Workup")
+        pair(mut p,"Medication","go:Medication","Treatment","go:Treatment")
+        pair(mut p,"ECG","go:ECG","Operations","go:Operations")
+        heading(mut p,"Add a note")
+    }
     field(mut p,"Event type",s.fields[1],"f:1",["Note","Assessment","Procedure","Diagnostic","Reassessment","Transport","Communication"])
     field(mut p,"Title",s.fields[2],"f:2",[])
     field(mut p,"Notes",s.fields[3],"f:3",[])
@@ -164,7 +222,7 @@ priv fn timeline(mut p:Page,s:Desk) {
     heading(mut p,"Event history  /  UTC")
     field(mut p,"Show",s.fields[31],"f:31",["All events","Pending","Vitals","ECG","Assessment","Medication",
         "Calculation","Resuscitation","Procedure","Treatment worksheet","Operations worksheet","Differential",
-        "Reference","Diagnostic","Reassessment","Transport","Communication","Note"])
+        "Reference","Diagnostic","Physical assessment","Primary survey","Diagnostic assessment","Mental status examination","Handoff summary","Reassessment","Transport","Communication","Note"])
     field(mut p,"Search timeline",s.query,"query",[])
     let seen:u64=0
     for i in 0..events.len() {

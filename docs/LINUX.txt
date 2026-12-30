@@ -1,29 +1,39 @@
-CLINICAL WORKSTATION  /  BLOOD
-Linux desktop build · Fictional training cases only
+CLINICAL WORKSTATION / BLOOD
+Linux desktop · Fictional training cases only
 
-Extract the whole ZIP. Open a terminal in this folder and run
+Use invented cases. Local saves and exports are unencrypted. Keep patient
+and employer information out of this application.
+
+For the browser edition, open
+https://bankschrissy.github.io/clinical-workstation-blood/
+
+To launch the native desktop edition, extract the whole ZIP, open a terminal
+in the folder containing launch.sh and run
 
     sh launch.sh
 
-This starts a temporary demo. The Blood library and offline collections
-are already built. A browser, compiler and Node.js are unnecessary.
-
-If you need Qt, use Python 3.10–3.13 with venv and pip. Install once using
+This opens a temporary training case. The package includes the Blood
+library and offline collections. It needs a graphical desktop and Python
+with Qt. To install Qt once using Python 3.10–3.13 with venv and pip, run
 
     python3 -m venv .venv
     .venv/bin/python -m pip install PySide6-Essentials==6.9.2
+    sh launch.sh
 
-Then run sh launch.sh again. A graphical desktop and the system libraries
-for Qt's display plugin are required. Tested on Debian 13 x86-64 offscreen.
+To keep cases between launches, choose a writable folder and reuse it.
+For example, the following saves outside the extracted application folder.
 
-To keep fictional cases locally between launches, run
+    sh launch.sh --data-dir "$HOME/WorkstationTraining"
 
-    sh launch.sh --data-dir ./simulation-data
+On narrow windows, choose More for the full workspace list. Night switches
+the theme. Use Workup for the survey, body map and focused findings.
+Timeline shows corrections. Handoff lists unfinished entries and drafts.
 
-Use Cases to start fresh, switch between saved records, export JSON or
-toggle dark mode. Recorded entries go into the archive when you switch.
-Finish drafts before changing cases. Saves and exports are unencrypted.
-Do not use for clinical decisions or enter patient or employer data.
+Switching cases archives entries and local drafts together. A temporary
+session loses its archive when you quit. In Cases, use Export case with
+drafts to transfer one simulation. Export current case as JSON omits
+current drafts but keeps the original source of any imported v59 record.
+Browser and desktop saves are separate.
 
-Build instructions, source and limitations are in the private repository
-https://github.com/BanksChrissy/clinical-workstation-blood
+Tested offscreen on Debian 13 x86-64. The Qt display plugin also requires
+system libraries. See BUILD.md in the source checkout for prerequisites.

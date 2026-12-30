@@ -1,0 +1,211 @@
+namespace station
+
+// A portable session contains one active simulation. Archived workspaces
+// never nest inside other workspaces. Clinical exports exclude drafts.
+@derive(std.Json)
+priv struct CaseFile {
+    format: str
+    version: u64
+    workspace: Desk
+}
+
+priv fn restore_workspace(raw:str)->Option<Desk>{
+    if raw.len()>25*1024*1024 {return .None}
+    let data=std.json.decode<CaseFile>(raw) ?? return .None
+    if data.format!="blood-workstation-drafts" || data.version!=1 {return .None}
+    let s=data.workspace.clone()
+    if !safe(s) || !s.archives.is_empty() || !s.archived_forms.is_empty() || !sections().contains(s.section) ||
+        s.ecg.leads.len()>12 || s.ecg.active>12 || s.group.len()>80 {return .None}
+    s.screen="Overview"
+    s.edit=0
+    s.worksheet=0
+    s.offset=0
+    s.item=0
+    s.query=""
+    .Some(move s)
+}
+
+priv fn draft_names(s:Desk)->Vec<str>{
+    let out:Vec<str>=[]
+    if s.vit!=(chart.Vitals {}) || s.linked>0 {out.push("Vitals")}
+    if has_ecg_draft(s) {out.push("ECG")}
+    if has_med_draft(s) {out.push("Medication")}
+    if !s.fields[2].is_empty() || !s.fields[3].is_empty(){out.push("Timeline")}
+    for d in s.sheets.drafts {
+        if recorded_fields(d)>0 && !out.contains(d.area) {out.push(d.area.clone())}
+    }
+    if has_exam_draft(s){out.push("Workup")}
+    if has_assessment(s){out.push("Scores")}
+    if !s.handoff.is_empty() || has_care(s){out.push("Handoff")}
+    out
+}
+
+priv fn crew(mut p:Page,s:Desk){
+    if !s.c.crew.is_empty(){field(mut p,"Switch recorder",s.c.recorder,"crew:set",s.c.crew.clone())}
+    full(mut p,"Add current recorder to team","crew:add",0)
+    pair(mut p,"History","care:new:0","Reassessment","care:new:1")
+}
+
+priv fn draft_report(s:Desk)->str {
+    let lines:Vec<str>=[report(s.c),"","AUDIT HISTORY  /  every revision, including voids"]
+    for e in s.c.events {
+        let flag=if e.voided{"VOID"}else if e.pending{"PENDING"}else{"ENTRY"}
+        let root=if e.target>0{"   revises #${e.target}"}else{""}
+        lines.push("#${e.id}$root   $flag   ${e.reason}\nEntered ${chart.clock_utc(e.entered)} UTC   /   ${e.author}\n${e.label}   ${e.detail}")
+    }
+    lines.push("\nUNRECORDED WORK  /  excluded from the handoff")
+    let names=draft_names(s)
+    if names.is_empty() {lines.push("No open form drafts.")}else{
+        lines.push(std.text.join(names,", "))
+        if s.vit!=(chart.Vitals {}) {lines.push(chart.vital_summary(s.vit))}
+        for line in ecg_summary(s.ecg) {lines.push(line.clone())}
+        if !s.fields[2].is_empty() || !s.fields[3].is_empty(){lines.push("${s.fields[2]}   ${s.fields[3]}")}
+        if !s.handoff.is_empty(){lines.push(s.handoff.clone())}
+        for d in s.sheets.drafts {
+            let n=recorded_fields(d)
+            if n>0 {lines.push("${d.title}   /   $n populated fields")}
+        }
+        lines.push("Export the case with drafts for all field values.")
+    }
+    std.text.join(lines,"\n")
+}
+
+priv fn record_event(mut s:Desk,r:Request,mut f:Frame){
+    let a=r.act
+    if a=="crew:add" {
+        let name=s.c.recorder.trim()
+        if name.is_empty() || name.len()>160 {f.notice="Enter short fictional recorder initials first.";return}
+        if !s.c.crew.contains(name) && s.c.crew.len()<20 {s.c.crew.push(move name);f.notice="Recorder added"}
+        else {f.notice="Recorder already listed or team full."}
+    }else if a=="crew:set" && s.c.crew.contains(r.value){s.c.recorder=r.value.clone()}
+    else if a=="reviewWork"{navigate(mut s,"Handoff",mut f);s.care.tab=1}
+    else if a=="hand:home"{s.care.tab=0;f.reset=true}
+    else if a=="hand:edit"{
+        if s.handoff.is_empty(){s.handoff=chart.handoff(s.c);s.handoff_base=s.handoff.clone()}
+        s.care.tab=2
+        f.reset=true
+    }else if a=="hand:wording"{s.handoff=r.value.trim()}
+    else if a=="hand:refresh"{s.handoff_base=chart.handoff(s.c);f.notice="Current record acknowledged. Check wording before saving."}
+    else if a=="hand:record"{
+        if s.handoff_base!=chart.handoff(s.c) {f.notice="Record changed. Review new entries before saving.";return}
+        if s.handoff.trim().is_empty() || chart.record(mut s.c,r.now,"Handoff summary","Reviewed handoff",s.handoff)==0 {f.notice="Check the handoff text.";return}
+        s.handoff=""
+        s.handoff_base=""
+        s.care.tab=0
+        f.reset=true
+        f.notice="Reviewed handoff recorded"
+    }else if a=="hand:audit"{
+        f.export_name="audit-${s.c.opened}.pdf"
+        f.content=draft_report(s)
+    }else if a=="hand:reviewed" {
+        let reviewed=last_review(s.c) ?? return
+        f.export_name="reviewed-${s.c.opened}.pdf"
+        f.content="REVIEWED HANDOFF  /  FICTIONAL CASE ONLY\n${chart.clock_utc(reviewed.t)} UTC  /  #${reviewed.id}\n\n${reviewed.detail}"
+    }else if a=="hand:short"{
+        f.export_name="handoff-${s.c.opened}.pdf"
+        f.content="HANDOFF  /  FICTIONAL CASE ONLY\n\n${chart.handoff(s.c)}"
+    }else if a=="hand:workspace" {
+        let active=s.clone()
+        active.archives=[]
+        active.archived_forms=[]
+        active.guide=Guide{}
+        active.favorites=[]
+        active.med.pins=[]
+        let data=std.json.encode(CaseFile{format:"blood-workstation-drafts",version:1,workspace:move active})
+        if data.len()>25*1024*1024 {f.notice="Case with drafts exceeds 25 MiB. Export recorded entries instead.";return}
+        f.export_name="workspace-${s.c.opened}.json"
+        f.content=move data
+    }
+}
+
+priv fn last_review(c:chart.Chart)->Option<chart.Event> {
+    let entries=chart.effective(c)
+    for i in 0..entries.len(){
+        let e=entries[entries.len()-1-i]
+        if e.kind=="Handoff summary" {return .Some(e.clone())}
+    }
+    .None
+}
+
+priv fn handover(mut p:Page,s:Desk) {
+    let pending=chart.pending_items(s.c)
+    let drafts=draft_names(s)
+    if s.care.tab==3 {care_page(mut p,s);return}
+    if s.care.tab==2 {
+        full(mut p,"Back to handoff","hand:home",0)
+        if s.handoff_base!=chart.handoff(s.c) {
+            heading(mut p,"Record changed")
+            paragraph(mut p,chart.handoff(s.c),false)
+            full(mut p,"I reviewed the updated record","hand:refresh",3)
+        }
+        field(mut p,"Editable wording",s.handoff,"hand:wording",[])
+        paragraph(mut p,s.handoff,false)
+        full(mut p,"Record reviewed wording","hand:record",1)
+        return
+    }
+    if s.care.tab==1 {
+        full(mut p,"Back to handoff","hand:home",0)
+        heading(mut p,"Unrecorded drafts   /   ${drafts.len()}")
+        for name in drafts {
+            if name=="Handoff" {
+                if !s.handoff.is_empty(){full(mut p,"Resume handoff","hand:edit",0)}
+                if has_care(s){full(mut p,"Resume documentation","care:resume",0)}
+            }else{full(mut p,"Resume $name","go:$name",0)}
+        }
+        heading(mut p,"Pending entries   /   ${pending.len()}")
+        for e in pending {timeline_row(mut p,e)}
+        return
+    }
+    if pending.len()+drafts.len()>0 {
+        full(mut p,"Review    ·    ${pending.len()} pending    /    ${drafts.len()} drafts","reviewWork",3)
+    }
+    if !pending.is_empty() {full(mut p,"Filter pending in Timeline","pending",0)}
+    pair(mut p,"Narrative","care:new:3","Disposition","care:new:4")
+    pair(mut p,"Reassessment","care:new:1","Investigations","care:new:2")
+    if has_care(s){full(mut p,"Continue documentation","care:resume",0)}
+    heading(mut p,"Handoff   /   UTC")
+    full(mut p,if s.handoff.is_empty(){"Edit handoff wording"}else{"Review draft wording"},"hand:edit",1)
+    if last_review(s.c) is .Some(reviewed) {
+        pair(mut p,"Review #${reviewed.id}","open:${reviewed.id}","Reviewed PDF","hand:reviewed")
+    }
+    paragraph(mut p,chart.handoff(s.c),false)
+    full(mut p,"Add note","note",0)
+    heading(mut p,"Export fictional record")
+    pair(mut p,"Handoff PDF","hand:short","Clinical PDF","pdf")
+    pair(mut p,"Full audit PDF","hand:audit","Export text","report")
+    full(mut p,"Save case JSON","backup",0)
+}
+
+priv fn trends(mut p:Page,s:Desk){
+    let all=chart.effective(s.c)
+    metrics(mut p,all)
+    paragraph(mut p,"Trends follow observation order. Each plot uses its own scale. Gaps in the table mean no reading was recorded.",true)
+    let cols:Vec<str>=["UTC","HR","BP","SpO₂","RR","EtCO₂"]
+    let w=(p.w-70)/5
+    let x=p.x
+    let y=p.y
+    for i in 0..6 {
+        let offset=if i==0{0}else{70+(i-1)*w}
+        text(mut p,x+offset,y,if i==0{70}else{w},28,cols[i],12,650,"#4D6577")
+    }
+    p.y+=32
+    for j in 0..all.len(){
+        let e=all[all.len()-1-j]
+        if e.kind!="Vitals" {continue}
+        let t=p.y
+        let v=e.vitals
+        let vals:Vec<str>=[chart.clock_utc(e.t),v.hr.clone(),"${v.sbp}/${v.dbp}",v.spo2.clone(),v.rr.clone(),v.etco2.clone()]
+        p.f.nodes.push(Node{k:"box",x,y:t,w:p.w,h:44,fill:"#FFFFFF",size:7,act:"open:${e.id}",text:e.detail.clone()})
+        for i in 0..6 {
+            let offset=if i==0{0}else{70+(i-1)*w}
+            let val=if vals[i].is_empty() || vals[i]=="/"{"—"}else{vals[i].clone()}
+            text(mut p,x+offset+2,t,if i==0{68}else{w-2},44,val,if w<63{12}else{14},550,"#18374A")
+        }
+        p.y+=49
+    }
+    heading(mut p,"Record history")
+    for j in 0..all.len(){
+        let e=all[all.len()-1-j]
+        if e.kind=="Medication" || e.kind=="Treatment worksheet" || e.kind=="Assessment" || e.kind=="Reassessment" {timeline_row(mut p,e)}
+    }
+}

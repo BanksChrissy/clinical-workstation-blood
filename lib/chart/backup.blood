@@ -10,6 +10,8 @@ priv struct Envelope {
 }
 
 priv fn valid_headers(c: Chart) -> bool {
+    if c.crew.len()>20 {return false}
+    for name in c.crew {if name.len()>160 || name.trim().is_empty(){return false}}
     valid_time(c.opened) && c.title.len() <= 4096 && c.age.len() <= 80 &&
     c.sex.len() <= 80 && c.weight.len() <= 80 && c.complaint.len() <= 65536 &&
     c.history.len() <= 65536 && c.medications.len() <= 65536 &&
@@ -19,7 +21,7 @@ priv fn valid_headers(c: Chart) -> bool {
 
 priv fn snapshot_equal(a: Event, b: Event) -> bool {
     a.kind == b.kind && a.label == b.label && a.t == b.t &&
-    a.detail == b.detail && a.pending == b.pending && a.vitals == b.vitals
+    a.link == b.link && a.structured == b.structured && a.detail == b.detail && a.pending == b.pending && a.vitals == b.vitals
 }
 
 /// Validate references as a single pass over the immutable action stream.
@@ -32,6 +34,7 @@ pub fn valid(c: Chart) -> bool {
     for i in 0..c.events.len() {
         let e = c.events[i]
         if e.id != i + 1 || !valid_row(e) || e.kind == "Correction" { return false }
+        if e.link>i || (e.link>0 && c.events[e.link-1].target!=0) {return false}
         if e.kind == "Vitals" {
             if !vital_error(e.vitals).is_empty() || e.detail != vital_summary(e.vitals) { return false }
         } else if e.vitals != (Vitals {}) { return false }

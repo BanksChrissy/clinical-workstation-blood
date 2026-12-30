@@ -7,6 +7,8 @@ priv struct Desk {
     c: chart.Chart = chart.Chart {}
     dark: bool = false
     ecg: Ecg = Ecg {}
+    med: MedState = MedState {}
+    exam: Exam = Exam {}
     screen: str = "Overview"
     vit: chart.Vitals = chart.Vitals {}
     fields: Vec<str> = []
@@ -26,6 +28,19 @@ priv struct Desk {
     sheets: Sheets = Sheets {}
     draft: Vec<str> = []
     archives: Vec<chart.Chart> = []
+    archived_forms: Vec<str> = []
+    expanded_vitals: bool = false
+    linked: u64 = 0
+    trend: bool = false
+    handoff: str = ""
+    handoff_base: str = ""
+    assess: Assessment = Assessment {}
+    directory: Directory = Directory {}
+    guide: Guide = Guide {}
+    favorites: Vec<str> = []
+    timeline_search: str = ""
+    timeline_offset: u64 = 0
+    care: Care = Care {}
 }
 
 @derive(std.Json)
@@ -83,10 +98,11 @@ priv fn example(now: u64) -> Desk {
 }
 
 priv fn safe(s: Desk) -> bool {
-    s.fields.len() == 50 && s.marks.len() == reason.gates().len() &&
+    s.favorites.len()<=600 && s.fields.len() == 50 && s.marks.len() == reason.gates().len() &&
     s.tool < reason.tools().len() && s.gate < s.marks.len() && s.archives.len() <= 20 &&
     s.offset <= 200000 && s.item <= 200000 && s.worksheet <= 100 &&
-    chart.valid(s.c)
+    s.archived_forms.len()<=s.archives.len() && assessment_valid(s.assess) &&
+    care_valid(s.care) && exam_valid(s.exam) && chart.valid(s.c)
 }
 
 priv fn go(mut s: Desk, screen: str) {

@@ -1,47 +1,45 @@
 # Clinical Workstation · Blood
 
-A native desktop rewrite of Clinical Workstation v59 for fictional EMS encounters. Blood handles the encounter, calculations, screens, layout and interaction rules. Qt paints the desktop window directly. There is no browser, HTML or CSS in the native app.
+[Open the workstation](https://bankschrissy.github.io/clinical-workstation-blood/)
 
-**Simulation only.** Use invented cases. The software and copied references have no clinical validation. Local saves and exports are unencrypted.
+**Simulation only.** Use fictional EMS cases. The application and reference material have no clinical validation. Local saves and exports are unencrypted. Keep patient and employer data out of this workspace.
 
-![Native overview showing a fictional encounter, vital trends and timeline](docs/overview.png)
+Blood runs the encounter logic, calculations, layout and controls. The web edition compiles to WebAssembly and draws on Canvas. The desktop edition uses a native Blood library and Qt.
 
-## Try it
+![Workstation overview with a fictional encounter, vital trends and recent events](docs/overview.png)
 
-See [the build guide](BUILD.md) for the tested Linux toolchain, installation and other targets. Once Blood 0.0.26, Clang, Node, Python and PySide6 are available, run the following from the repository root.
+## Try a case
 
-```sh
-make demo
-```
+1. Explore the training case or choose **Cases → New case**. On narrow screens, **More** opens the full list of workspaces. **Night** changes the appearance.
+2. Enter a vital set. In **Workup**, record a partial ABCDE survey, mark a body region or choose a presenting problem and tap the observed findings.
+3. Open an entry in **Timeline** to correct it, review revisions or add linked reassessment vitals. **Handoff** collects pending entries and unfinished drafts for review.
+4. Open [Field guide](https://bankschrissy.github.io/clinical-workstation-blood/#snhd) from a worksheet to search 522 references. Save frequent topics and choose **Return** to resume. The [agency index](https://bankschrissy.github.io/clinical-workstation-blood/#agency) contains the 19 copied topics.
+5. Use **Cases → Export case with drafts** to move the active simulation between devices. Choose **Export current case as JSON** to omit current Blood drafts. Imported cases also retain the original v59 JSON, which may contain old drafts.
 
-The demo starts with six sets of observations and keeps changes in memory. **Cases → New case** opens a blank encounter. Switch the appearance in **Cases**. Use **Vitals** to record observations, select a row on **Timeline** to correct it, then open **Handoff** to check what will be exported. Choose `make run` for local autosave. The narrow layout has a workspace selector at the top.
+## Offline use and storage
 
-For the optional offline browser edition, run `make web` and open `build/Clinical_Workstation_Blood.html`. The same Blood module compiles to WebAssembly. A Canvas host draws the scene and uses browser controls for text entry, choices, printing and file access. It runs from one file with no external requests. Desktop and browser sessions are separate. Transfer a fictional record using a JSON backup.
+- **Web.** Load the [hosted app](https://bankschrissy.github.io/clinical-workstation-blood/) fully while online. Supported browsers can cache it for later offline use. Test reopening it offline before relying on the cache. Clearing site data may erase both the cache and local cases.
+- **Standalone.** Run `make web` and open `build/Clinical_Workstation_Blood.html`. It includes the application and reference packs and makes no network requests.
+- **Desktop.** Follow [BUILD.md](BUILD.md). Run `make demo` for a temporary session or `make run` for local autosave. The Linux package includes [launch instructions](docs/LINUX.txt).
 
-## What works
+There is no account sync. The web app saves locally when browser storage is available. Storage can be blocked, full or temporary. Export JSON before closing if a storage warning appears. Switching cases archives recorded entries and local drafts together, up to 20 saved cases. Export each archived case separately.
 
-| Workspace | Implemented in Blood |
+## Coverage
+
+| Workspace | Available features |
 | --- | --- |
-| Overview, Patient, Vitals | Case details, run timer, structured observations, four serial plots and corrections |
-| ECG | 3 × 4 lead grid, multiple observations per lead, custom notes and repeated recordings |
-| Workup, Scores | 21 presentations, 98 distinct findings, linked reference chapters, RACE, NIHSS, Apgar, GCS, RASS and study-specific probability models |
-| Treatment, Operations | 22 treatment and 15 operations worksheets, repeatable rows, field checks, draft review and recorded excerpts |
-| Medication, Calculator | 53 study cards, manually entered orders, unit conversions and separate reviewed medication documentation |
-| Resuscitation | CPR duration, rhythm and pulse entries, electrical event logging, device reference and reversible-cause checklist |
-| Library | Offline search across 112 protocol summaries, 219 chapters, 34 pathways, 42 tools, 19 agency topics, 43 facilities and 74,114 ICD-10-CM entries |
-| Timeline, Handoff, Cases | Append-only revisions, undo, pending work, filters, UTC handoff, text and PDF output, JSON backup, v59 import and up to 20 archived cases |
+| Overview, Patient, Vitals | Quick entry, recorder switching, structured history, run clock, serial measurements, four trend plots and a table |
+| Workup, Scores | ABCDE, front and back body maps, 21 presentations with 98 distinct findings, differential review, diagnostic notes, RACE, NIHSS, Apgar, GCS, RASS, mental status exam and two conditional study models |
+| ECG, Resuscitation | Lead-specific findings and notes, CPR cycle, active time, pauses, compressor changes, rhythm and pulse records, electrical events and a reversible-cause checklist |
+| Treatment, Operations | 37 worksheets with quick entry, repeatable rows, linked records, pending items and structured corrections |
+| Medication, Calculator | 53 reference cards, arrest shortcuts, order calculations and separate medication review and correction |
+| Library | Protocol summaries, 219 chapters, pathways, tools, agency topics, ICD-10-CM search and a filterable Clark County facility map |
+| Timeline, Handoff, Cases | Search, revision history, undo, investigations, narrative, disposition, editable handoff, text and PDF reports, JSON transfer and v59 import |
 
-## Boundaries of this port
+## Scope and verification
 
-- The [preserved v59 tree](reference/v59) contains all 172 tracked files at [bac8240](https://github.com/BanksChrissy/resus-record/tree/bac824005ca823b8a7c2610f5f48568ed5636dd4). This repository has its own history. The build reads only the local snapshot. It never updates the other repository or opens the old application database.
-- v59 imports keep the original JSON for export. Some structured details, settings, relationships and unrecorded drafts remain only in that source. [Import notes](lib/chart/README.md) describe the projection. Backups contain one recorded case. Save work before changing cases.
-- The new worksheets record reviewed text excerpts. Full structured re-editing, cross-linked orders and procedures, voice dictation, the anatomical and county maps, and the original PDF layout remain outside this version. Desktop PDF export writes a report directly. The browser uses Print to PDF.
-- A reference selection or calculation never records an administration. The calculator and electrical study views deliberately withhold certain invalid or ambiguous results. See [calculation notes](lib/calc/README.md) and [assessment notes](lib/reason/README.md). No ECG interpretation is inferred.
-- The reference material is a snapshot. There is no live protocol update, account sync, device integration or ePCR submission. The custom drawing surfaces have limited screen-reader support.
+The [v59 snapshot](reference/v59) is copied from commit `bac824005ca823b8a7c2610f5f48568ed5636dd4`. Builds read the copy. The workstation does not open the original database. [Import notes](lib/chart/README.md) explain which v59 fields become editable and how to retrieve the retained source.
 
-## Code and tests
+This port does not reproduce every v59 workflow or report layout. The facility map uses stored coordinates without live availability or routing. References are snapshots. There is no monitor connection, automatic ECG interpretation or ePCR submission. Browser dictation is limited to narrative drafts on devices that support local speech recognition. It requires a manual start and review. You can also type or use your keyboard microphone. Custom drawing limits screen-reader support. Desktop exports PDF directly. The browser opens its print dialog.
 
-- [app](app) owns the screen definitions, navigation, state transitions and drawing commands. [bridge.blood](app/bridge.blood) exports `station_step`. One UTF-8 request produces one frame and a new session snapshot. A resource request continues from the returned state so the original action runs once.
-- [lib/chart](lib/chart), [lib/reason](lib/reason) and [lib/calc](lib/calc) keep record handling, assessments and arithmetic independent of the display.
-- [hosts](hosts) contains the Qt and Canvas adapters. [scripts](scripts) contains the offline collection builder, bundler, installer and Linux packaging tools. Node reads selected local v59 modules at build time. The archived application code does not run inside either client.
-- `make test` runs Blood tests on native and VM engines, comparison fixtures against v59, Qt tests, every worksheet and end-to-end WebAssembly scenarios. [BUILD.md](BUILD.md) includes a separate offline Chromium test. The comparisons check software behavior only.
+[Application code](app) and [Blood libraries](lib) are shared by the [two hosts](hosts). Run `make test` for native and VM tests, comparisons with v59, Qt checks and WebAssembly scenarios. These checks measure software behavior. See the [calculator](lib/calc/README.md) and [reasoning](lib/reason/README.md) notes for assumptions and limits.

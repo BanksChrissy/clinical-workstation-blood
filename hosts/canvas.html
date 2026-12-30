@@ -12,9 +12,31 @@
   select,textarea { width:100%; box-sizing:border-box; margin:18px 0; padding:12px; font:inherit; border:1px solid #a5b9c4; border-radius:8px; }
   button { border:none; border-radius:8px; padding:12px 18px; background:#dfe9ed; color:inherit; font:inherit; }
   button[type=submit] { float:right; background:#07685d; color:white; }
-  output { position:fixed; bottom:22px; left:50%; transform:translateX(-50%); width:max-content; max-width:80vw; border-radius:10px; background:#102b3e; color:white; padding:12px 18px; }
+  output { pointer-events:none; position:fixed; bottom:22px; left:50%; transform:translateX(-50%); width:max-content; max-width:80vw; border-radius:10px; background:#102b3e; color:white; padding:12px 18px; }
   output:empty, pre { display:none; }
   @media print { body { background:white !important; height:auto !important; } canvas, output, dialog {display:none} pre {display:block; white-space:pre-wrap; overflow-wrap:anywhere; font:11pt system-ui;} }
+  * { box-sizing:border-box; }
+  [hidden] {display:none !important}
+  body { overflow-anchor:none; }
+  dialog { padding:18px; width:min(480px,94vw); max-height:88dvh; color:#18374a; }
+  dialog form { display:flex; flex-direction:column; max-height:calc(88dvh - 36px); }
+  .actions { display:flex; justify-content:space-between; gap:8px; }
+  .actions button { flex:1 1 auto; padding:12px 9px; font-weight:600; }
+  #voice { display:flex; gap:10px; align-items:center; margin:0 0 16px; }
+  #voiceHint { flex:1; font-size:.84rem; line-height:1.4; }
+  #speech { font-size:.88rem; padding:10px; }
+  #menu { display:grid; padding:3px; grid-template-columns:1fr; gap:7px; overflow:auto; margin:14px -3px; overscroll-behavior:contain; }
+  #menu.short,#menu.workspaces { grid-template-columns:1fr 1fr; }
+  #menu button { min-height:46px; padding:11px 12px; font-weight:520; text-align:left; overflow-wrap:anywhere; font-size:0.96rem; }
+  #menu .picked { background:#07685d; color:white; }
+  button { cursor:pointer; }
+  button:focus-visible,textarea:focus-visible { outline:2px solid #299c90; }
+  .night dialog { color-scheme:dark; background:#172b3b; color:#e7f0f6; }
+  .night button { background:#2d475a; }
+  .night button[type=submit],.night #menu .picked { background:#72dcc0; color:#0b332f; }
+  textarea { resize:vertical; background:transparent; color:inherit; font-size:1.05rem; }
+  @media (max-width:909px) { output {bottom:76px} }
+  @media (max-width:550px) { dialog.quick { margin:auto auto 8px; max-height:88dvh; border-radius:18px; } }
 </style>
 <canvas aria-label="Clinical Workstation simulation" tabindex="0">Use a browser with Canvas and WebAssembly support.</canvas>
 <output role="status">Opening the fictional training workspace…</output>
@@ -23,8 +45,16 @@
     <strong id="label"></strong>
     <textarea rows="3" aria-labelledby="label" autocomplete="off" spellcheck="false"></textarea>
     <select aria-labelledby="label"></select>
-    <button type="button">Cancel</button>
-    <button type="submit">Apply</button>
+    <div id="menu" hidden></div>
+    <div id="voice" hidden>
+      <button type="button" id="speech">Start dictation</button>
+      <span id="voiceHint" role="status"></span>
+    </div>
+    <div class="actions">
+      <button type="button" id="cancel">Cancel</button>
+      <button type="button" id="next">Next field</button>
+      <button type="submit" id="apply">Apply</button>
+    </div>
   </form>
 </dialog>
 <input hidden type="file" accept=".json,application/json">

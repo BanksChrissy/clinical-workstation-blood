@@ -23,6 +23,14 @@ with sync_playwright() as p, TemporaryDirectory() as tmp:
             page.wait_for_timeout(100)
         raise AssertionError((expression, errors))
 
+    # Simulate the browser API without requesting a microphone or audio.
+    page.add_init_script("""window.SpeechRecognition = class {
+      get processLocally(){return this.local}
+      set processLocally(value){this.local=value}
+      start(){if(!this.local) throw Error('not local'); window.fakeSpeech=this}
+      stop(){this.onend()}
+      abort(){this.aborted=true}
+    }""")
     page.goto(bundle.as_uri())
     ready = "typeof frame === 'object' && frame?.nodes.length > 3"
     wait_for(ready)
@@ -36,8 +44,8 @@ with sync_playwright() as p, TemporaryDirectory() as tmp:
           const n = frame.nodes.find(n => n.act === act)
           if (!n) return null
           const x = (n.x + n.w/2) * scale + canvas.getBoundingClientRect().left
-          const y = (n.y + n.h/2) * scale
-          scrollTo(0,Math.max(0,y-innerHeight/2))
+          if (!fixed(n)) scrollTo(0,Math.max(0,n.y*scale-innerHeight/2))
+          const y = (placedY(n,scrollY/scale)+n.h/2) * scale
           return [x,y-scrollY]
         }""", act)
         assert target, (current()["screen"], act)
@@ -45,8 +53,11 @@ with sync_playwright() as p, TemporaryDirectory() as tmp:
 
     def choose(act, label):
         click(act)
-        page.locator("select").select_option(label=label)
-        page.locator("button[type=submit]").click()
+        if page.locator("#menu").is_visible():
+            page.locator("#menu").get_by_role("button", name=label, exact=True).click()
+        else:
+            page.locator("select").select_option(label=label)
+            page.locator("button[type=submit]").click()
 
     def enter(act, value):
         click(act)
@@ -62,6 +73,21 @@ with sync_playwright() as p, TemporaryDirectory() as tmp:
     assert current()["dark"]
     click("confirm:new")
     enter("title", "Fictional case Ω")
+    click("history")
+    page.locator("#speech").click()
+    page.evaluate("""() => {
+      const result = {resultIndex:0,results:[
+        {isFinal:true,0:{transcript:'Simulation draft'}},
+        {isFinal:false,0:{transcript:'interim'}}
+      ]}
+      window.fakeSpeech.onresult(result)
+      window.fakeSpeech.onresult(result)
+    }""")
+    assert page.locator("textarea").input_value() == "Simulation draft"
+    page.locator("#speech").click()
+    page.locator("#cancel").click()
+    assert current()["c"]["history"] == ""
+    assert not current()["c"]["events"]
     click("go:Vitals")
     enter("v:0", "90")
     click("saveVitals")
@@ -72,6 +98,11 @@ with sync_playwright() as p, TemporaryDirectory() as tmp:
     assert current()["dark"]
     page.set_viewport_size(dict(width=360, height=740))
     wait_for("frame.nodes.some(n => n.act === 'switch')")
+    choose("switch", "Workup")
+    click("exam:tab:2")
+    assert page.evaluate("frame.nodes.filter(n=>n.k==='poly').length") == 13
+    click("exam:region:0")
+    assert page.evaluate("frame.nodes.some(n=>n.act.startsWith('exam:body:'))")
     choose("switch", "Library")
     choose("section", "Codes")
     enter("query", "R06.02")

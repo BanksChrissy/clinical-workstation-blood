@@ -1,21 +1,29 @@
 # Encounter records in Blood
 
-This pure library keeps an append-only fictional case log. It does no networking, clock reading or file access. The caller supplies epoch milliseconds and decides where to persist a successful checkpoint. Use synthetic cases only.
+This library manages a fictional chart in memory. The host supplies epoch milliseconds and persists successful changes. Saves and exports are unencrypted.
 
-- Read the visible timeline through `effective`. Rows sort by observation time, original entry time and original id. Raw `Chart.events` includes superseded, voided and undo rows.
-- Use `record_vitals` and `amend_vitals` for structured vital sets. Empty measurements stay absent. A partial set remains partial even if older values exist. A nonnumeric or out-of-bounds field rejects the entire set.
-- `record` and `record_at` return zero on rejection. `undo` appends an inverse operation. `pending_items` and `resolve` track explicit documentation follow-up.
-- `run_timing` derives elapsed milliseconds from the effective start, stop, resume and close events. `handoff` shows UTC times and the latest single vital set. It is a review aid and never fills in missing measurements.
-- `backup` returns a versioned JSON string. An empty result means failure. `restore` returns None for an unsupported or invalid envelope. Keep the previous checkpoint intact until a replacement succeeds. These files are plain text and provide no confidentiality or authentication.
+## Timeline
 
-## Importing v59 fictional backups
+- `Chart.events` stores original entries, revisions, voids and undo operations. IDs start at one. A revision targets an original entry. An optional `link` points to an earlier original entry, such as the source of linked reassessment vitals.
+- `effective` returns the current nonvoided entries in observation order, breaking ties by original entry time and ID. `lookup` resolves an original ID. `revisions` returns its history. `undo` appends an inverse operation.
+- `record` and `record_at` return zero on rejection. `pending_items` and `resolve` track follow-up. `record_vitals` and `amend_vitals` validate a whole set. Missing readings stay blank.
+- `Event.structured` stores form-specific data for supported Blood entries. The application checks each form before reopening it. A generic text amendment clears that revision’s structured data so older values cannot silently override the amended text.
+- `run_timing` uses explicit start, pause, resume and close events. `handoff` uses effective entries, UTC times and the latest single vital set. Pending entries are flagged. Drafts stay outside the chart.
 
-Use `import_v59(text)` with the original editable JSON envelope, version 1. It never contacts the old site or reads its database. Input and output are capped at 25 MiB, including the embedded source. A chart can hold 10,000 audit entries. Invalid numeric values, unsupported vital observations without any recognized measurement, missing targets, forward corrections and oversized fields can reject the conversion. Check the result before replacing a case.
+## Backup formats
 
-The projection includes run name, mode, weight, recorder, combined history, precipitating symptoms, event order, original times, corrected times, voids, manual timing and structured vital sets. Native ids count input rows starting at one. The exact original input survives in `Chart.source_v59` and is included in every Blood chart backup. Editing the imported chart leaves that source unchanged.
+| Cases action | Contents |
+| --- | --- |
+| Export current case as JSON | `clinical-workstation-blood` version 1. One chart, crew, recorded entries, audit history and any retained v59 source. |
+| Export case with drafts | `blood-workstation-drafts` version 1. One active workspace including its chart and local drafts. The [application](../../app/workflow.blood) handles this format. |
+| Export retained v59 source | The original imported JSON, without subsequent Blood edits. |
 
-Other records become labeled text. Nested values remain JSON text. Team rosters, form drafts, prior acknowledgements, settings, hidden fields, relational links, unrecognized metadata and original string ids remain in the retained source. They do not become editable native controls. Imported medication records require review. No medication administration or clinical completeness is inferred. Drafts never become handoff observations. Native backups are a different format from v59.
+Neither export of a Blood case includes the local archive. Both have a 25 MiB limit. A chart supports up to 10,000 audit rows and 20 crew names. `backup` returns an empty string on validation or size failure. `restore` returns `None` for invalid or unsupported chart envelopes. Preserve the previous checkpoint until the replacement succeeds.
 
-## Checking the library
+## Importing v59
 
-Run `blood check`, `blood lint`, `blood test --engine vm` and `blood test --engine native` in this directory with Blood 0.0.26. Tests include fictional corrected and voided v59 records, typed observation boundaries, elapsed time, repeated undo, invalid backups and generated action histories.
+`import_v59(text)` accepts the editable `resus-record-backup` version 1 envelope. The input and resulting Blood chart backup must each fit within 25 MiB. Since the backup includes the original source, even a smaller input can exceed the output limit. Conversion is all-or-nothing. Invalid measurements, unsupported vital sets, duplicate IDs, forward corrections and oversized fields can reject a case.
+
+Run name, mode, weight, recorder, combined history, precipitating symptoms, event order, corrected times, voids and recognized vital measurements transfer to the chart. Other events become labeled text, with nested values retained as JSON text. Imported medication records require review. The importer does not rebuild editable v59 worksheets, team rosters, drafts, settings or relationships. The original data remains in `Chart.source_v59` and can be exported from Cases.
+
+Run `make test-native` and `make test-vm` from the repository root with Blood 0.0.26. See [BUILD.md](../../BUILD.md) for end-to-end tests.

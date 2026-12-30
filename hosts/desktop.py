@@ -21,7 +21,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor, QFont, QFontDatabase, QFontMetricsF, QLinearGradient, QPageLayout,
-    QPageSize, QPainter, QPainterPath, QPalette, QPdfWriter, QPen, QTextDocument,
+    QPageSize, QPainter, QPainterPath, QPalette, QPdfWriter, QPen, QPolygonF, QTextDocument,
 )
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QInputDialog, QMainWindow, QMessageBox,
@@ -195,6 +195,11 @@ def rect(node):
     return QRectF(node["x"], node["y"], node["w"], node["h"])
 
 
+def polygon(node):
+    points = node.get("points", [])
+    return QPolygonF([QPointF(x, y) for x, y in zip(points[::2], points[1::2])])
+
+
 def label(p, box, text, color, size, weight=400, center=False):
     if box.width() <= 0:
         return
@@ -267,6 +272,13 @@ def paint_node(p, n, hovered=False, focus=False):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(fill or fg or MUTED))
         p.drawEllipse(b)
+    elif kind == "poly":
+        outline = "#139A88" if hovered or focus else fg
+        p.setPen(QPen(QColor(outline), 3 if hovered or focus else 1.5,
+                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(QColor(fill) if fill else Qt.BrushStyle.NoBrush)
+        p.drawPolygon(polygon(n))
+        return
     elif kind == "text":
         label(p, b, text, fg, size, weight)
     elif kind == "button":
@@ -279,17 +291,31 @@ def paint_node(p, n, hovered=False, focus=False):
         label(p, QRectF(x + 12, y + 29, w - inset, 25), text or "—", (fg or INK) if text else muted, 15, 500)
         if n.get("opts"):
             chevron(p, b.right() - 16, b.center().y())
-    elif kind == "row":
+    elif kind in ("row", "event"):
         rounded(p, b, fill, 9)
         gutter = 42 if n.get("act") else 28
-        label(p, QRectF(x + 16, y + h / 2 - 23, w - gutter, 24), text, fg, 15, 600)
-        label(p, QRectF(x + 16, y + h / 2 + 1, w - gutter, 21), sub, muted, 13, 400)
+        inset = 16
+        if kind == "event" and "     " in text:
+            timestamp, text = text.split("     ", 1)
+            label(p, QRectF(x + 12, y, 77, h), timestamp, muted, 13, 600)
+            p.fillRect(QRectF(x + 85, y + 9, 1, h - 18), QColor("#456071" if night else BORDER))
+            inset = 98
+            gutter += inset - 16
+        label(p, QRectF(x + inset, y + h / 2 - 23, w - gutter, 24), text, fg, 15, 600)
+        label(p, QRectF(x + inset, y + h / 2 + 1, w - gutter, 21), sub, muted, 13, 400)
         if n.get("act"):
             chevron(p, b.right() - 16, b.center().y())
     elif kind == "nav":
         rounded(p, b, fill, 8)
-        label(p, QRectF(x + 14, y, 28, h), sub, fg, 12, 600)
-        label(p, QRectF(x + 46, y, w - 51, h), text, fg, size, n.get("weight") or 600)
+        if weight >= 700:
+            rounded(p, QRectF(x + 6, y + 8, 3, h - 16), fg, 1.5)
+        label(p, QRectF(x + 18, y, w - 25, h), text, fg, size, weight)
+    elif kind == "dock":
+        p.fillRect(b, QColor(fill))
+        selected = fill in ("#205347", "#17483F")
+        if selected:
+            rounded(p, QRectF(x + w / 4, y + 6, w / 2, 3), fg, 1.5)
+        label(p, b.adjusted(3, 0, -3, 0), text, fg, 12, 700 if selected else 550, True)
     elif kind == "plot":
         plot(p, b, n.get("points", []), fg or fill)
     elif kind == "body":
@@ -318,6 +344,10 @@ class Canvas(QWidget):
     def __init__(self):
         super().__init__()
         self.nodes = []
+        self.fixed = set()
+        self.paint_order = []
+        self.section = ""
+        self.capturing = False
         self.hovered = self.pressed = self.focused = -1
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
@@ -327,24 +357,53 @@ class Canvas(QWidget):
     def show_frame(self, frame, width, height):
         prev = self.nodes[self.focused].get("act") if self.focused >= 0 else None
         self.nodes = frame["nodes"]
+        self.section = frame.get("section", "")
+        has_bar = any(n["k"] == "box" and n["y"] == 0 and n["h"] == 64
+                      and n["w"] == width for n in self.nodes)
+        self.fixed = {i for i, n in enumerate(self.nodes)
+                      if n["k"] == "dock" or (has_bar and n["y"] + n["h"] <= 64)}
+        self.paint_order = [i for i in range(len(self.nodes)) if i not in self.fixed] + sorted(self.fixed)
         self.focused = next((i for i, n in enumerate(self.nodes)
                              if prev and n.get("act") == prev), -1)
         self.pressed = self.hovered = -1
         self.resize(width, max(frame["height"], height))
         self.update()
 
+    def capture(self):
+        # A full-document snapshot places the dock after the last control.
+        self.capturing = True
+        try:
+            return self.grab()
+        finally:
+            self.capturing = False
+
+    def placed(self, index):
+        node = self.nodes[index]
+        if self.capturing or index not in self.fixed or self.parentWidget() is None:
+            return node
+        top = max(0, -self.y())
+        y = (top + self.parentWidget().height() - node["h"] if node["k"] == "dock"
+             else top + node["y"])
+        return dict(node, y=y)
+
+    def scrolled(self, _position):
+        # Qt otherwise reuses pixels at the previous scroll position.
+        self.hovered = self.pressed = -1
+        if self.fixed:
+            self.update()
+
     def patch_clock(self, nodes, header_only):
         def key(n):
             return n["k"], n["x"], n["y"], n["w"], n["h"]
         changed = {key(n): n for n in nodes
-                   if n["k"] in ("text", "body") and (not header_only or n["y"] < 76)}
+                   if n["k"] in ("text", "body") and (not header_only or n["y"] < 64)}
         for i, old in enumerate(self.nodes):
             if old["k"] not in ("text", "body"):
                 continue
             new = changed.get(key(old))
             if new is not None and new != old:
                 self.nodes[i] = new
-                self.update(rect(new).toAlignedRect())
+                self.update(rect(self.placed(i)).toAlignedRect())
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -353,16 +412,26 @@ class Canvas(QWidget):
             painter.fillRect(event.rect(), QColor(paper if paper == "#101C27" else PAPER))
             painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
             clip = QRectF(event.rect())
-            for index, node in enumerate(self.nodes):
+            for index in self.paint_order:
+                node = self.placed(index)
                 if rect(node).adjusted(-5, -5, 5, 5).intersects(clip):
                     paint_node(painter, node, index == self.hovered, index == self.focused and self.hasFocus())
         finally:
             painter.end()
 
     def hit(self, pos):
+        for i in sorted(self.fixed, reverse=True):
+            node = self.placed(i)
+            if node.get("act") and rect(node).contains(pos):
+                return i
+        # The opaque bar must also intercept clicks between its controls.
+        if any(self.nodes[i]["k"] == "box" and rect(self.placed(i)).contains(pos) for i in self.fixed):
+            return -1
         for i in reversed(range(len(self.nodes))):
             item = self.nodes[i]
-            if item.get("act") and rect(item).contains(pos):
+            if i not in self.fixed and item.get("act") and rect(item).contains(pos):
+                if item["k"] == "poly" and not polygon(item).containsPoint(pos, Qt.FillRule.OddEvenFill):
+                    continue
                 return i
         return -1
 
@@ -400,7 +469,8 @@ class Canvas(QWidget):
         item = self.nodes[self.focused]
         self.setAccessibleName(" ".join((item.get("sub", ""), item.get("text", ""))).strip())
         center = rect(item).center()
-        self.reveal.emit(round(center.x()), round(center.y()))
+        if self.focused not in self.fixed:
+            self.reveal.emit(round(center.x()), round(center.y()))
         self.update()
         return True
 
@@ -434,7 +504,8 @@ class Window(QMainWindow):
         self.scroll.viewport().installEventFilter(self)
         QScroller.grabGesture(self.scroll.viewport(), QScroller.ScrollerGestureType.TouchGesture)
         self.setCentralWidget(self.scroll)
-        self.canvas.reveal.connect(self.scroll.ensureVisible)
+        self.canvas.reveal.connect(lambda x, y: self.scroll.ensureVisible(x, y, 24, 106))
+        self.scroll.verticalScrollBar().valueChanged.connect(self.canvas.scrolled)
         self.canvas.activated.connect(self.activate)
         self.resize_timer = QTimer(self, singleShot=True, interval=40)
         self.resize_timer.timeout.connect(self.refresh)
@@ -459,6 +530,12 @@ class Window(QMainWindow):
         viewport = self.scroll.viewport()
         width = min(1440, max(360, viewport.width()))
         frame = self.session.frame(width, action, value, index)
+        background = "#101C27" if frame["nodes"] and frame["nodes"][0].get("fill") == "#101C27" else PAPER
+        palette = viewport.palette()
+        if palette.color(QPalette.ColorRole.Base) != QColor(background):
+            palette.setColor(QPalette.ColorRole.Base, QColor(background))
+            palette.setColor(QPalette.ColorRole.Window, QColor(background))
+            viewport.setPalette(palette)
         self.canvas.show_frame(frame, width, viewport.height())
         if frame.get("reset"):
             self.scroll.verticalScrollBar().setValue(0)
@@ -511,7 +588,7 @@ class Window(QMainWindow):
             if action.startswith("confirm:") or action == "import":
                 warning = ""
                 if action in ("confirm:new", "confirm:demo", "import") or action.startswith("confirm:restore:"):
-                    warning = "\nRecorded entries will be archived. All unrecorded drafts will be cleared."
+                    warning = "\nRecorded entries and local drafts will be archived."
                 answer = QMessageBox.question(
                     self, "Confirm change", f"Proceed with “{text}”?{warning}",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
@@ -523,9 +600,11 @@ class Window(QMainWindow):
                 if not filename:
                     return
                 value = read_file(Path(filename))
-            elif node["k"] == "field":
+            elif node["k"] == "field" or (node["k"] == "dock" and node.get("opts")):
                 opts = node.get("opts") or []
                 if opts:
+                    if node["k"] == "dock":
+                        title, text = "Workspace", self.canvas.section
                     choices = [option or "—" for option in opts]
                     current = opts.index(text) if text in opts else 0
                     selected, ok = QInputDialog.getItem(
@@ -568,7 +647,7 @@ def main():
         window.start()
         if args.snapshot:
             app.processEvents()
-            if not window.canvas.grab().save(str(args.snapshot), "PNG"):
+            if not window.canvas.capture().save(str(args.snapshot), "PNG"):
                 raise OSError("Cannot write snapshot.")
             return 0
         return app.exec()

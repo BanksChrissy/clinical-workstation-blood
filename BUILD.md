@@ -88,6 +88,14 @@ WebAssembly support. The bundle contains the module and offline collections.
 module targets `wasm32-unknown-unknown` and exports the same `station_step`
 entry point as the native library.
 
+The same command builds the separate public site in `build/pages/`. Publish
+the contents, including `.nojekyll`, to the root of the `gh-pages` branch.
+Serve that directory over HTTPS or localhost for the offline cache. The worker
+uses a scope relative to this project and stores only the bundled app, icon
+and web manifest. Each online navigation tries the server for an update.
+Keep the previous checkout's compiled module outside the working tree to
+verify a saved session upgrade with `node tests/upgrade.mjs /path/to/previous/station.wasm`.
+
 ## Verification
 
 ```sh
@@ -105,7 +113,7 @@ Qt. Run individual targets to narrow a failure.
 | `test-parity` | Check generated medication data and compare selected Blood calculations, assessments and differential reviews with the v59 snapshot. |
 | `test-qt` | Exercise painting, input, autosave handling, navigation and export with the native library. |
 | `test-worksheets` | Exercise treatment and operations forms in the WebAssembly module. |
-| `test-flow` | Run end-to-end workstation scenarios. |
+| `test-flow` | Run end-to-end workstation, medication, guide, CPR and draft recovery scenarios. |
 
 Tests use synthetic records. Matching the earlier application does not
 establish clinical accuracy. The parity scripts build their own small Blood
@@ -125,12 +133,15 @@ the Python environment and autosaves alone.
 ## Optional Chromium and Linux packaging checks
 
 After `make web`, run the offline file test with a local Playwright installation.
-The test opens a fresh browser context and keeps its downloads in a temporary directory.
+The file test opens a fresh browser context, simulates speech input and keeps
+its downloads in a temporary directory. The Pages test uses a loopback HTTP
+server, tests touch entry and switches the browser offline before reloading.
 
 ```sh
 python -m pip install playwright
 python -m playwright install chromium
 python tests/browser_test.py
+python tests/pages_test.py
 ```
 
 Set `CHROMIUM_PATH` to use an existing compatible Chromium executable.

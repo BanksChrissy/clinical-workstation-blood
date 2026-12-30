@@ -1,0 +1,12 @@
+{
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "name": "Clinical Workstation · Blood",
+  "short_name": "Workstation",
+  "description": "Fictional EMS encounter simulation",
+  "display": "standalone",
+  "theme_color": "#102b3e",
+  "background_color": "#102b3e",
+  "icons": [{"src": "./icon.svg", "type": "image/svg+xml", "sizes": "any", "purpose": "any maskable"}]
+}

@@ -184,6 +184,56 @@ class Desktop(unittest.TestCase):
         QTest.keyClick(surface, Qt.Key.Key_Return)
         self.assertEqual(calls[-1]["act"], "press0")
 
+    def test_polygons_use_the_drawn_shape_for_selection(self):
+        canvas = d.Canvas()
+        nodes = [
+            dict(k="poly", x=20, y=10, w=80, h=100, fill="#D4E7EF", color="#63889D",
+                 points=[20, 10, 100, 10, 60, 110], text="Region", act="region"),
+            dict(k="event", x=5, y=130, w=345, h=58, fill="#FFFFFF", color="#142F40",
+                 text="15:32:00     Sample entry", sub="Training note", act="open:3"),
+        ]
+        canvas.show_frame(dict(nodes=nodes, height=220), 360, 220)
+        self.assertFalse(canvas.grab().isNull())
+        self.assertEqual(canvas.hit(d.QPointF(60, 50)), 0)
+        self.assertEqual(canvas.hit(d.QPointF(24, 90)), -1)
+        self.assertEqual(canvas.hit(d.QPointF(30, 145)), 1)
+
+    def test_fixed_header_and_dock_move_with_scroll_without_clicking_through(self):
+        calls = []
+
+        def run(request):
+            calls.append(request.copy())
+            width = request["width"]
+            nodes = [
+                dict(k="box", x=0, y=0, w=width, h=64, fill="#102B3E"),
+                dict(k="button", x=10, y=10, w=90, h=44, text="Start", act="timer"),
+                dict(k="button", x=0, y=206, w=width, h=44, text="Under bar", act="hidden"),
+                dict(k="dock", x=0, y=1038, w=width, h=62, text="More", act="switch",
+                     sub="More", opts=["Overview", "Workup", "Cases"], fill="#205347", color="#FFFFFF")
+            ]
+            return dict(state="opaque", nodes=nodes, height=1100, section="Workup")
+        window = d.Window(d.Session(run), 400, 480)
+        self.addCleanup(window.close)
+        window.start()
+        self.app.processEvents()
+        window.scroll.verticalScrollBar().setValue(200)
+        self.app.processEvents()
+        canvas = window.canvas
+        self.assertEqual(canvas.placed(1)["y"], 210)
+        self.assertEqual(canvas.hit(d.QPointF(120, 220)), -1)
+        self.assertFalse(canvas.capture().isNull())
+        self.assertEqual(canvas.placed(3)["y"], 200 + window.scroll.viewport().height() - 62)
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(30, 220))
+        self.assertEqual(calls[-1]["act"], "timer")
+        with patch.object(d.QInputDialog, "getItem", return_value=("Cases", True)) as picker:
+            QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(150, canvas.placed(3)["y"] + 20))
+        self.assertEqual(picker.call_args.args[4], 1)
+        self.assertEqual((calls[-1]["act"], calls[-1]["value"], calls[-1]["index"]), ("switch", "Cases", 2))
+        with patch.object(d.QMessageBox, "question", return_value=d.QMessageBox.StandardButton.Cancel) as dialog:
+            window.activate(dict(k="button", text="New case", act="confirm:new"))
+        self.assertIn("Recorded entries and local drafts will be archived.", dialog.call_args.args[2])
+        self.assertEqual(calls[-1]["act"], "switch")
+
     def test_render_native_opening_frame_when_built(self):
         if not any((d.BUILD / f"station.{ext}").exists() for ext in ("so", "dylib", "dll")):
             self.skipTest("No built shared library")
@@ -195,6 +245,35 @@ class Desktop(unittest.TestCase):
         self.assertTrue(any(n.get("act") == "go:Patient" for n in window.canvas.nodes))
         self.assertTrue(window.canvas.grab().save(str(self.directory / "frame.png")))
         self.assertTrue(any(n.get("act") == "switch" for n in session.frame(390)["nodes"]))
+
+    def test_native_body_map_side_selection_and_chart_entry_when_built(self):
+        if not any((d.BUILD / f"station.{ext}").exists() for ext in ("so", "dylib", "dll")):
+            self.skipTest("No built shared library")
+        window = d.Window(d.Session(d.Blood()), 1200, 850)
+        self.addCleanup(window.close)
+        window.start()
+        window.render("go:Workup")
+        window.render("exam:tab:2")
+        canvas = window.canvas
+
+        def target(kind, action):
+            return next(n for n in canvas.nodes if n["k"] == kind and n["act"] == action)
+
+        shapes = [n for n in canvas.nodes if n["k"] == "poly"]
+        self.assertEqual(len(shapes), 13)
+        arm = target("poly", "exam:region:5")
+        point = d.rect(arm).center().toPoint()
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point)
+        window.activate(target("button", "exam:body:3"))
+        self.assertIn("Swelling", target("row", "exam:region:5")["sub"])
+        window.activate(target("button", "exam:side:1"))
+        mirrored = target("poly", "exam:region:5")
+        self.assertGreater(mirrored["x"], arm["x"])
+        self.assertEqual(mirrored["text"], "Right arm")
+        self.assertEqual(target("row", "exam:region:5")["sub"], "Not documented")
+        window.render("go:Timeline")
+        self.assertTrue(any(n["k"] == "event" and "Right arm" in n["text"] and
+                            "Swelling" in n["sub"] for n in canvas.nodes))
 
     def test_blood_navigation_forms_library_and_clock_when_built(self):
         if not any((d.BUILD / f"station.{ext}").exists() for ext in ("so", "dylib", "dll")):

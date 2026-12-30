@@ -22,13 +22,24 @@ priv fn drug_weight(mut p:Page,s:Desk) {
 }
 
 priv fn drug_draft(s:Desk) -> calc.Review {
-    let f=s.fields
-    let name=if f[32]=="Other" {f[33].clone()}else{f[32].clone()}
-    calc.review(calc.Log {
-        name, weight:s.c.weight.clone(),basis:f[15].clone(),
-        dose:f[34].clone(),route:f[35].clone(),status:f[36].clone(),context:f[37].clone(),
-        notes:f[38].clone(),ordered:f[40].clone(),unit:f[42].clone(),delivery:f[43].clone()
+    let m=med_record(s)
+    if m.drug=="" {return calc.Review{error:"Choose a medication or fluid."}}
+    if m.source!="" && m.key!=med_evidence_key(m) {
+        return calc.Review{error:"The order, weight or selected shortcut changed. Review the details before continuing."}
+    }
+    let err=med_more_error(m.more)
+    if err!="" {return calc.Review{error:err}}
+    if m.dose.len()>30 {return calc.Review{error:"Actual dose exceeds display precision."}}
+    let missing=med_name(m)==""
+    let name=if missing {"Unnamed medication"}else{med_name(m)}
+    let note=calc.review(calc.Log {
+        name,weight:m.weight.clone(),basis:m.basis.clone(),
+        dose:m.dose.clone(),route:m.route.clone(),status:m.status.clone(),context:m.context.clone(),
+        notes:m.notes.clone(),ordered:m.order_text.clone(),unit:m.unit.clone(),delivery:m.delivery.clone()
     })
+    if missing {note.pending=true}
+    note.detail.push(med_extras(m))
+    note
 }
 
 priv fn calculation_note(s:Desk) -> calc.Review {
@@ -55,6 +66,12 @@ priv fn calculation_note(s:Desk) -> calc.Review {
 priv fn drug_snapshot(s:Desk, note:calc.Review) -> str {
     let values:Vec<str>=[s.screen.clone(),"${s.c.opened}",s.group.clone(),s.c.title.clone(),
         note.label.clone(),note.detail.clone(),"${note.pending}"]
+    if s.screen=="Medication" {
+        values.push("${s.med.edit}")
+        values.push(std.json.encode(med_record(s)))
+    }else{
+        for i in 10..20 {values.push(s.fields[i].clone())}
+    }
     std.json.encode(values)
 }
 
@@ -67,7 +84,7 @@ priv fn drug_commit_controls(mut p:Page,s:Desk,note:calc.Review) {
         heading(mut p,if note.pending {"Review pending entry"}else{"Review timeline entry"})
         paragraph(mut p,"${note.label}\n${note.detail}",false)
         if note.pending {paragraph(mut p,"This entry will remain incomplete until reviewed in Timeline.",true)}
-        pair(mut p,"Cancel","drug:cancel",if note.pending {"Save pending"}else{"Save entry"},"drug:save")
+        pair(mut p,"Cancel","drug:cancel",if s.screen=="Medication" && s.med.edit>0 {"Save correction"}else if note.pending {"Save pending"}else{"Save entry"},"drug:save")
     } else {
         let action=if s.screen=="Calculator" {"Review calculation note"}else if note.pending {"Review pending entry"}else{"Review entry"}
         full(mut p,action,"drug:review",1)
@@ -120,29 +137,54 @@ priv fn calc_outputs(mut p:Page,s:Desk) {
     for w in q.warnings {paragraph(mut p,w,false)}
     paragraph(mut p,"A calculation note records arithmetic only.",true)
     drug_commit_controls(mut p,s,note)
+    if s.fields[41].trim()!="" {full(mut p,"Copy order to medication draft","drug:fromCalc",0)}
     heading(mut p,"Calculation steps")
     for i in 0..q.steps.len() {paragraph(mut p,"${i+1}    ${q.steps[i]}",true)}
 }
 
 priv fn drug_form(mut p:Page,s:Desk) {
     let v=s.fields
-    heading(mut p,"Simulation entry")
-    if v[32]=="Other" {field(mut p,"Medication or fluid",v[33],"f:33",[])}
+    let m=med_record(s)
+    if s.med.edit>0 {
+        let opts=calc.meds()
+        for name in ["Epinephrine","Amiodarone","Other"] {opts.push(name.clone())}
+        field(mut p,"Medication",v[32],"drug:identity",opts)
+    }
+    if v[32]=="Other" {field(mut p,"Medication or fluid · blank if pending",v[33],"f:33",[])}
     let states=calc.statuses()
     states.insert(0,"") ?? ()
-    field(mut p,"Status · blank for pending",v[36],"drug:status",states)
-    field(mut p,if v[36]=="Withheld" {"Reason withheld"}else{"Indication / context"},v[37],"f:37",[])
+    let deliveries=calc.deliveries()
+    deliveries.insert(0,"") ?? ()
     if v[36]!="" && v[36]!="Withheld" {
-        field(mut p,"Delivery",v[43],"drug:delivery",calc.deliveries())
-        if v[36]=="Administered" {
-            field(mut p,"Route",v[35],"f:35",calc.routes())
-            if v[43]!="Infusion stop" {
-                drug_fields(mut p,"Actual dose / rate",v[34],"f:34",[],"Unit",v[42],"f:42",calc.log_units())
+        drug_fields(mut p,"Status",v[36],"drug:status",states,"Delivery",v[43],"drug:delivery",deliveries)
+    }else{field(mut p,"Status · blank for pending",v[36],"drug:status",states)}
+    field(mut p,if v[36]=="Withheld" {"Reason withheld"}else{"Indication / context"},v[37],"f:37",[])
+    if v[36]=="Administered" {
+        if v[43]!="Infusion stop" {
+            let units:Vec<str>=[""]
+            for unit in calc.log_units() {
+                if v[43]=="" || (v[43]=="Bolus")!=unit.contains("/") {units.push(unit.clone())}
             }
-        }else{field(mut p,"Ordered dose / rate",v[40],"f:40",[])}
+            drug_fields(mut p,"Actual dose / rate",v[34],"f:34",[],"Unit",v[42],"f:42",units)
+        }
+        let routes=calc.routes()
+        routes.insert(0,"") ?? ()
+        field(mut p,"Route",v[35],"f:35",routes)
+    }else if v[36]=="Ordered" || v[36]=="Prepared" {
+        field(mut p,"Ordered dose / rate",v[40],"f:40",[])
     }
+    if m.source=="Calculation" && m.key==med_evidence_key(m) {paragraph(mut p,m.evidence,true)}
     field(mut p,"Notes",v[38],"f:38",[])
+    full(mut p,if s.med.expanded {"Hide additional details"}else{"Order, volume & additional details"},"drug:more",0)
+    if s.med.expanded {med_extra_form(mut p,m)}
+    if m.source!="" && m.key!=med_evidence_key(m) {
+        let label=if s.med.edit>0 {"Unlink original shortcut"}else if m.source=="Preset" {"Reset preset and actual dose"}else{"Reset order and calculation"}
+        full(mut p,label,"drug:detach",3)
+    }
+    med_volume(mut p,m)
     drug_commit_controls(mut p,s,drug_draft(s))
+    med_totals(mut p,s,m)
+    med_links(mut p,med_name(m))
 }
 
 priv fn drug_reference(mut p:Page,s:Desk) {
@@ -151,14 +193,16 @@ priv fn drug_reference(mut p:Page,s:Desk) {
         paragraph(mut p,"Custom entry. Enter details explicitly in the simulation record.",true)
         return
     }
-    if s.group!="Adult" && s.group!="Pediatric" {
+    let m=med_record(s)
+    if m.mode!="Adult" && m.mode!="Pediatric" {
         paragraph(mut p,"Select Adult or Pediatric to view this reference. Age mode is never inferred from weight.",true)
         return
     }
     let names=calc.meds()
     for i in 0..names.len() {
-        if names[i]!=s.fields[32] {continue}
-        let body=calc.card(i,s.group=="Adult",s.c.weight,s.fields[15])
+        if names[i]!=med_card_name(s.fields[32]) {continue}
+        full(mut p,if s.med.pins.contains(names[i]) {"Unpin card"}else{"Pin card"},"drug:pin",0)
+        let body=calc.card(i,m.mode=="Adult",m.weight,m.basis)
         for block in body.split("\n\n") {
             let x=p.x
             let y=p.y
@@ -183,8 +227,20 @@ priv fn drug_index(mut p:Page,s:Desk) {
     let names=calc.meds()
     field(mut p,"Find by name, indication or route",s.query,"query",[])
     pair(mut p,"Other drug / fluid","drug:other","Calculator","go:Calculator")
+    if s.query=="" {
+        pair(mut p,"Quick entry","drug:quick","Drug policy","agency:medication")
+        if chart.lookup(s.c,s.med.receipt) is .Some(e) {
+            row(mut p,e.label,if e.pending {"Finish details in timeline"}else{"View in timeline"},"open:${e.id}")
+        }
+    }
     let filtered:Vec<u64>=[]
+    for pin in s.med.pins {
+        for i in 0..names.len() {
+            if names[i]==pin && !filtered.contains(i) && matches("$pin ${calc.card_terms(i,s.group)}",s.query) {filtered.push(i)}
+        }
+    }
     for i in 0..names.len() {
+        if filtered.contains(i) {continue}
         if matches(names[i],s.query) || matches("${names[i]} ${calc.card_terms(i,s.group)}",s.query) {
             filtered.push(i)
         }
@@ -200,7 +256,7 @@ priv fn drug_index(mut p:Page,s:Desk) {
         let i=filtered[j]
         let x=left+(j%n)*(w+10)
         let y=p.y
-        let label=if i<9 {"0${i+1}"}else{"${i+1}"}
+        let label=if s.med.pins.contains(names[i]) {"Pinned"}else if i<9 {"0${i+1}"}else{"${i+1}"}
         p.f.nodes.push(Node{k:"row",x,y,w,h:64,text:names[i].clone(),sub:"$label   /   $mode",
             act:"drug:pick:$i",fill:"#FFFFFF"})
         if (j+1)%n==0 || j+1==filtered.len() {p.y+=74}
@@ -212,7 +268,9 @@ priv fn drugs(mut p:Page,s:Desk) {
     let width=p.w
     let left=p.x
     if !calculator {
-        if width>=576 {
+        if s.med.edit>0 {
+            paragraph(mut p,"Correction #${s.med.edit}   /   ${s.med.mode} · ${s.med.weight} kg · ${s.med.basis}\nOriginal group and weight retained.",false)
+        }else if width>=576 {
             let w=(width-20)/3
             let y=p.y
             field_at(mut p,left,y,w,"Patient group",s.group,"group",["Unspecified","Adult","Pediatric"])
@@ -223,12 +281,15 @@ priv fn drugs(mut p:Page,s:Desk) {
             field(mut p,"Patient group",s.group,"group",["Unspecified","Adult","Pediatric"])
             drug_weight(mut p,s)
         }
-        if s.fields[32].is_empty() {drug_index(mut p,s);return}
+        if s.fields[32].is_empty() {
+            if s.med.quick {med_shortcuts(mut p,s)}else{drug_index(mut p,s)}
+            return
+        }
         if s.fields[39].starts_with("discard:") && s.fields[39]==discard_key(s) {
             paragraph(mut p,"There are unsaved details in this draft.",false)
             pair(mut p,"Keep editing","drug:cancel","Discard draft","drug:discard")
         } else {
-            pair(mut p,"Back to list","drug:back","Calculator","go:Calculator")
+            pair(mut p,if s.med.edit>0 {"Cancel edit"}else{"Back to list"},"drug:back","Calculator","go:Calculator")
         }
         paragraph(mut p,s.fields[32],false)
     }
@@ -252,10 +313,12 @@ priv fn discard_key(s:Desk) -> str {
     for i in 32..44 {
         if i!=39 && i!=41 {fields.push(s.fields[i].clone())}
     }
+    fields.push(std.json.encode(s.med.extra))
     "discard:${std.json.encode(fields)}"
 }
 
 priv fn drug_clear(mut s:Desk) {
+    s.med=MedState{pins:s.med.pins.clone(),receipt:s.med.receipt}
     for i in 32..41 {s.fields[i]=""}
     s.fields[42]=""
     s.fields[43]=""
@@ -277,24 +340,37 @@ priv fn drug_review(mut s:Desk,r:Request,mut f:Frame) {
         return
     }
     let now=r.now
-    let detail=if calculator {note.detail.clone()}else{"${s.group} / ${note.detail}"}
+    let editing=s.med.edit>0
     let id=if calculator {
-        chart.record(mut s.c,now,"Calculation",note.label,detail)
-    }else{
-        chart.record_at(mut s.c,now,now,"Medication",note.label,detail,note.pending)
-    }
-    if id==0 {f.notice="Entry could not be saved. Check the field lengths.";return}
+        chart.record(mut s.c,now,"Calculation",note.label,note.detail)
+    }else{med_commit(mut s,note,now,mut f)}
+    if id==0 {if f.notice=="" {f.notice="Entry could not be saved. Check the field lengths."};return}
     s.fields[39]=""
-    if !calculator {drug_clear(mut s)}
+    if !calculator {
+        drug_clear(mut s)
+        if editing {
+            navigate(mut s,"Timeline",mut f)
+            s.edit=id
+        }
+    }
     f.notice="Saved timeline entry #$id."
     f.reset=true
 }
 
 priv fn drug_event(mut s:Desk,r:Request,mut f:Frame) {
+    if r.act=="drug:edit" {med_open(mut s,mut f);return}
+    if r.act=="drug:quick" {
+        if has_med_draft(s) {f.notice="Finish the existing draft first.";navigate(mut s,"Medication",mut f);return}
+        drug_clear(mut s)
+        s.med.quick=true
+        navigate(mut s,"Medication",mut f)
+        return
+    }
     if s.screen!="Medication" && s.screen!="Calculator" {return}
     if r.act=="drug:review" || r.act=="drug:save" {drug_review(mut s,r,mut f);return}
     if r.act=="drug:cancel" {s.fields[39]="";return}
     if s.screen=="Calculator" {
+        if r.act=="drug:fromCalc" {med_from_calculator(mut s,mut f);return}
         if r.act=="drug:clearCalc" {
             for i in 16..20 {s.fields[i]=""}
             s.fields[41]=""
@@ -304,35 +380,40 @@ priv fn drug_event(mut s:Desk,r:Request,mut f:Frame) {
         return
     }
     if r.act=="drug:back" || r.act=="drug:discard" {
-        let dirty=false
-        for i in 33..44 {
-            if i!=39 && i!=41 && !s.fields[i].is_empty() {dirty=true}
-        }
+        let dirty=has_med_draft(s)
         if dirty && (r.act!="drug:discard" || s.fields[39]!=discard_key(s)) {
             let marker=discard_key(s)
             s.fields[39]=marker
             f.reset=true
             return
         }
+        let id=s.med.edit
         drug_clear(mut s)
+        if id>0 {navigate(mut s,"Timeline",mut f);s.edit=id}
         f.reset=true
         return
     }
+    if med_action(mut s,r,mut f) {return}
     if r.act=="drug:status" && s.fields[36]!=r.value {
         if r.value=="Withheld" || s.fields[36]=="Withheld" {s.fields[37]=""}
         s.fields[36]=r.value.clone()
-        let reset:Vec<u64>=[34,35,39,40,42,43]
+        s.med.extra.volume=""
+        s.med.extra.site=""
+        s.med.extra.performed=""
+        let reset:Vec<u64>=if s.med.source=="Calculation" && r.value!="Withheld" {[34u64,35,39,42]}else{[34u64,35,39,40,42,43]}
         for i in reset {s.fields[i]=""}
         return
     }
     if r.act=="drug:delivery" && s.fields[43]!=r.value {
         s.fields[43]=r.value.clone()
+        s.med.extra.volume=""
         let reset:Vec<u64>=[34,39,40,42]
         for i in reset {s.fields[i]=""}
         return
     }
     if !s.fields[32].is_empty() {return}
     if r.act=="drug:other" {
+        s.med.quick=false
         s.fields[32]="Other"
         f.reset=true
     } else if r.act.starts_with("drug:pick:") {

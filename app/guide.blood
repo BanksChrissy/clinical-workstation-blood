@@ -1,0 +1,84 @@
+namespace station
+
+// A temporary detour to a reference must not discard the current form,
+// selected record or list filters. The reference itself never fills an order.
+@derive(std.Json)
+priv struct Guide {
+    origin:str=""
+    query:str=""
+    offset:u64=0
+    edit:u64=0
+    item:u64=0
+    worksheet:u64=0
+    collection:str=""
+    results:bool=false
+    favorites:bool=false
+}
+
+priv fn guide_event(mut s:Desk,r:Request,mut f:Frame){
+    let a=r.act
+    if (a=="guide:open" || a=="guide:agency") && s.screen!="Library" {
+        let prior=Guide{origin:s.screen.clone(),edit:s.edit,query:s.query.clone(),
+            item:s.item,worksheet:s.worksheet,offset:s.offset,collection:s.section.clone()}
+        navigate(mut s,"Library",mut f)
+        s.guide=move prior
+        s.section=if a=="guide:agency"{"Agency"}else{"Guide"}
+    }else if a=="guide:back" && s.screen=="Library" && pages().contains(s.guide.origin) {
+        let prior=s.guide.clone()
+        s.screen=prior.origin.clone()
+        s.edit=prior.edit
+        s.query=prior.query.clone()
+        s.offset=prior.offset
+        s.worksheet=prior.worksheet
+        s.item=prior.item
+        s.section=prior.collection.clone()
+        s.guide=Guide{}
+        f.reset=true
+    }else if a=="guide:pin" && s.screen=="Library" && s.item>0 && s.section!="Guide" {
+        let key="${s.section}:${s.item}"
+        for i in 0..s.favorites.len(){
+            if s.favorites[i]==key {let _=s.favorites.remove(i) ?? return;return}
+        }
+        if s.favorites.len()<600{s.favorites.push(move key)}
+    }else if a=="guide:filter" && s.section=="Guide" {
+        s.guide.favorites=!s.guide.favorites
+        s.offset=0
+        f.reset=true
+    }
+}
+
+priv fn guide_result(mut s:Desk,r:Request,i:u64){
+    if i==0 {
+        if s.guide.results {s.section="Guide";s.guide.results=false}
+        s.item=0
+    }else if s.section=="Guide" {
+        let index=std.json.decode<Vec<Document>>(r.payload) ?? return
+        if i>index.len(){return}
+        let entry=index[i-1]
+        if !sections().contains(entry.category) || entry.category=="Guide"{return}
+        s.section=entry.category.clone()
+        s.item=to_index(entry.code)
+        s.guide.results=true
+    }else{s.item=i}
+}
+
+priv fn guide_index(mut p:Page,s:Desk,docs:Vec<Document>){
+    field(mut p,"Search ${docs.len()} topics, drugs and sites",s.query,"query",[])
+    pair(mut p,if s.guide.favorites{"All references"}else{"Saved  ·  ${s.favorites.len()}"},"guide:filter","Facility map","dir:open")
+    let n:u64=0
+    for i in 0..docs.len(){
+        let d=docs[i]
+        let pin=s.favorites.contains("${d.category}:${d.code}")
+        if s.guide.favorites && !pin {continue}
+        if !matches("${d.category} ${d.title} ${d.sub} ${d.tags}",s.query){continue}
+        if n>=s.offset && n<s.offset+25 {
+            let prefix=if pin{"★  "}else{""}
+            row(mut p,"$prefix${d.title}","${d.category}   /   ${d.sub}","doc:${i+1}")
+        }
+        n+=1
+    }
+    if n==0 {
+        paragraph(mut p,if s.guide.favorites{"No saved matches. Open an entry to save it here."}else{"No matches. Try a shorter term."},true)
+    }
+    pager(mut p,s,n)
+}

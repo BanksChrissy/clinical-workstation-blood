@@ -1,0 +1,138 @@
+namespace station
+
+@derive(std.Json)
+priv struct Exam {
+    tab: u64 = 0
+    primary: str = ""
+    notes: Vec<str> = []
+    part: u64 = 13
+    back: bool = false
+    detail: str = ""
+    documents: Vec<str> = []
+    page: u64 = 0
+    filter: str = ""
+    saved: u64 = 0
+}
+
+priv fn exam_valid(e: Exam) -> bool {
+    if e.tab > 4 || e.primary.len() > 5 || e.part > 13 || e.page > 250 ||
+       e.notes.len() > 3 || e.documents.len() > 11 || e.detail.len() > 4096 ||
+       e.filter.len() > 200 { return false }
+    for i in 0..5 {
+        if reason.picked(e.primary,i) >= primary_options(i).len() {return false}
+    }
+    if e.part == 13 && !e.detail.is_empty() {return false}
+    for note in e.notes { if note.len() > 4096 {return false} }
+    for item in e.documents { if item.len() > 4096 {return false} }
+    true
+}
+
+priv fn exam_any(values: Vec<str>) -> bool {
+    for v in values { if !v.is_empty() {return true} }
+    false
+}
+
+priv fn exam_field(values: Vec<str>, i: u64) -> str {
+    if i < values.len() {values[i].clone()}else{""}
+}
+
+priv fn exam_set(mut values: Vec<str>, i: u64, value: str) {
+    if i >= values.len() {
+        let count = i+1-values.len()
+        for _ in 0..count {values.push("")}
+    }
+    values[i] = value.trim()
+}
+
+priv fn has_exam_draft(s: Desk) -> bool {
+    if !s.exam.detail.is_empty() || primary_count(s.exam.primary)>0 ||
+       exam_any(s.exam.notes) || exam_any(s.exam.documents) { return true }
+    if !exam_any(s.marks) { return false }
+    let shot = exam_snapshot(s)
+    !shot.observations.is_empty() && !exam_saved(s,shot)
+}
+
+priv fn exam_save(mut s: Desk, now: u64, kind: str, label: str, detail: str, data: str, mut f: Frame) -> bool {
+    if data.len() > 131072 || detail.len() > 65536 {
+        f.notice = "Shorten the notes before recording."
+        return false
+    }
+    let id = chart.record(mut s.c,now,kind,label,detail)
+    if id == 0 {f.notice = "Unable to record. Draft retained."; return false}
+    s.c.events[id-1].structured = data.clone()
+    f.notice = "$label recorded"
+    true
+}
+
+priv fn exam_grid(mut p: Page, names: Vec<str>, columns: u64, prefix: str, active: u64) {
+    let w = (p.w+6)/columns-6
+    for i in 0..names.len() {
+        let x = p.x+(i%columns)*(w+6)
+        let y = p.y
+        button(mut p,x,y,w,names[i],"$prefix$i",if i==active {1}else{0})
+        if i%columns==columns-1 || i+1==names.len() {p.y+=50}
+    }
+}
+
+priv fn exam_tab(mut s: Desk, tab: u64, mut f: Frame) {
+    if tab > 4 {return}
+    s.exam.tab = tab
+    s.exam.page = 0
+    f.reset = true
+}
+
+priv fn exam_event(mut s: Desk, r: Request, mut f: Frame) {
+    if s.screen != "Workup" {return}
+    let a = r.act
+    let v = r.value.trim()
+    let parts = a.split(":")
+    let i = std.num.parse_u64(parts[parts.len()-1]) ?? 999
+    if v.len() > 4096 {f.notice="Limit each note to 4096 bytes.";return}
+    if a.starts_with("exam:tab:") {exam_tab(mut s,i,mut f)}
+    else if a.starts_with("exam:gate:") && i < s.marks.len() {
+        s.gate = i
+        exam_tab(mut s,0,mut f)
+    }else if a.starts_with("exam:pick:") && parts.len()==4 && i<4 {
+        let n = std.num.parse_u64(parts[2]) ?? return
+        reason.mark(mut s.marks,s.gate,n,i)
+    }else if a.starts_with("exam:region:") && i<=13 && s.exam.detail.is_empty() {
+        s.exam.part = i
+        f.reset = true
+    }else if a.starts_with("exam:side:") && i<2 && s.exam.part==13 {
+        s.exam.back = i==1
+    }else if a=="exam:detail" && s.exam.part<13 {s.exam.detail = v.clone()}
+    else if a=="confirm:exam:cancel" {
+        s.exam.part = 13
+        s.exam.detail = ""
+        f.reset = true
+    }else if a.starts_with("exam:body:") && s.exam.tab==2 {body_record(mut s,i,r.now,mut f)}
+    else if a.starts_with("exam:abc:") && parts.len()==4 {
+        let n = std.num.parse_u64(parts[2]) ?? return
+        if n<5 && i<primary_options(n).len() { s.exam.primary=reason.choose(s.exam.primary,n,i) }
+    }else if a.starts_with("exam:primary:") && i<5 && r.index<primary_options(i).len() {
+        s.exam.primary=reason.choose(s.exam.primary,i,r.index)
+    }else if a.starts_with("exam:note:") && i<3 {exam_set(mut s.exam.notes,i,v)}
+    else if a=="exam:saveSurvey" && s.exam.tab==1 {primary_record(mut s,r.now,mut f)}
+    else if a=="confirm:exam:primary" {
+        s.exam.notes=[]
+        s.exam.primary=""
+        f.reset=true
+    }else if a=="confirm:exam:clear" {
+        s.marks = Vec.filled<str>(s.marks.len(),"")
+        s.exam.saved=0
+        f.reset=true
+    }else if a=="exam:repeat" && s.exam.tab==0 {exam_record(mut s,r.now,false,true,mut f)}
+    else if a=="exam:document" && s.exam.tab==4 {exam_record(mut s,r.now,true,false,mut f)}
+    else if a=="confirm:exam:notes" {s.exam.documents=[];f.reset=true}
+    else if a.starts_with("exam:doc:") && i<11 {
+        if i==1 && !exam_statuses().contains(v) {return}
+        exam_set(mut s.exam.documents,i,v)
+    }else if a=="exam:filter" {
+        if v.len()>200 {f.notice="Use a shorter search.";return}
+        s.exam.filter=v.clone()
+        s.exam.page=0
+        f.reset=true
+    }else if a=="exam:more" && s.exam.page<240 {s.exam.page+=8;f.reset=true}
+    else if a=="exam:less" && s.exam.page>=8 {s.exam.page-=8;f.reset=true}
+    else if a=="confirm:exam:resume" {exam_resume(mut s,mut f)}
+}

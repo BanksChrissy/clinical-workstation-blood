@@ -1,0 +1,281 @@
+namespace station
+
+// v59 medication-entry.mjs. Stored rows are versioned, self-contained and
+// independent of the current encounter weight. A correction appends a new row.
+@derive(std.Json, Eq)
+priv struct MedDetails {
+    number:str=""
+    concentration:str=""
+    strength:str=""
+    volume:str=""
+    site:str=""
+    indication:str=""
+    response:str=""
+    prescriber:str=""
+    check:str=""
+    concern:str=""
+    protocol:str=""
+    performed:str=""
+    certainty:str=""
+    recorder:str=""
+    missing:str=""
+}
+
+@derive(std.Json, Eq)
+priv struct MedRecord {
+    schema:str
+    mode:str
+    weight:str
+    basis:str
+    drug:str
+    custom:str
+    status:str
+    delivery:str
+    context:str
+    dose:str
+    unit:str
+    route:str
+    order_text:str
+    notes:str
+    more:MedDetails
+    source:str=""
+    evidence:str=""
+    key:str=""
+}
+
+@derive(std.Json)
+priv struct MedState {
+    pins:Vec<str>=[]
+    receipt:u64=0
+    edit:u64=0
+    previous:str=""
+    mode:str=""
+    weight:str=""
+    basis:str=""
+    extra:MedDetails=MedDetails{}
+    expanded:bool=false
+    quick:bool=false
+    hot:str=""
+    source:str=""
+    evidence:str=""
+    key:str=""
+}
+
+priv fn med_record(s:Desk)->MedRecord {
+    let v=s.fields
+    let m=s.med
+    MedRecord {schema:"med-1",mode:if m.edit>0 {m.mode.clone()}else{s.group.clone()},
+        weight:if m.edit>0 {m.weight.clone()}else{s.c.weight.clone()},
+        basis:if m.edit>0 {m.basis.clone()}else{v[15].clone()},
+        drug:v[32].clone(),custom:v[33].clone(),dose:v[34].clone(),route:v[35].clone(),
+        status:v[36].clone(),context:v[37].clone(),notes:v[38].clone(),order_text:v[40].clone(),
+        unit:v[42].clone(),delivery:v[43].clone(),more:m.extra.clone(),
+        source:m.source.clone(),evidence:m.evidence.clone(),key:m.key.clone()}
+}
+
+priv fn med_name(m:MedRecord)->str {
+    if m.drug=="Other" {m.custom.trim()}else{m.drug.trim()}
+}
+
+priv fn med_identity(name:str)->str {
+    match name {
+        "Epinephrine 1 mg/mL"|"Epinephrine 0.1 mg/mL"|"Epinephrine 10 mcg/mL (push-dose)"=>"Epinephrine",
+        "Amiodarone (Cordarone)"=>"Amiodarone",
+        "Lidocaine, IO analgesia"=>"Lidocaine",
+        _=>name.clone()
+    }
+}
+
+priv fn med_card_name(name:str)->str {
+    match name {
+        "Epinephrine"=>"Epinephrine 0.1 mg/mL",
+        "Amiodarone"=>"Amiodarone (Cordarone)",
+        _=>name.clone()
+    }
+}
+
+priv fn has_med(e:chart.Event)->bool {
+    if e.kind!="Medication" || e.structured.is_empty() {return false}
+    let record=std.json.decode<MedRecord>(e.structured) ?? return false
+    record.schema=="med-1"
+}
+
+priv fn has_med_draft(s:Desk)->bool {
+    if s.med.edit>0 || s.med.extra!=(MedDetails{}) || !s.med.source.is_empty() {return true}
+    for i in 33..44 {
+        if i!=39 && i!=41 && !s.fields[i].is_empty() {return true}
+    }
+    false
+}
+
+// A reference is attached only while the fields that established it still
+// agree. Actual administration is independent of an order-only calculation.
+priv fn med_evidence_key(m:MedRecord)->str {
+    let keys:Vec<str>=[m.mode.clone(),m.weight.clone(),m.basis.clone(),m.drug.clone(),m.custom.clone(),
+        m.context.clone(),m.delivery.clone(),m.order_text.clone(),m.more.concentration.clone(),m.more.strength.clone()]
+    if m.source=="Preset" {
+        keys.push(m.dose.clone())
+        keys.push(m.unit.clone())
+        keys.push(m.route.clone())
+        keys.push(m.status.clone())
+    }
+    std.json.encode(keys)
+}
+
+priv fn med_bind(mut s:Desk,source:str,description:str) {
+    s.med.source=source.clone()
+    s.med.evidence=description.clone()
+    let key=med_evidence_key(med_record(s))
+    s.med.key=move key
+}
+
+priv fn med_unbind(mut s:Desk) {
+    s.med.source=""
+    s.med.evidence=""
+    s.med.key=""
+}
+
+priv fn med_load(mut s:Desk,m:MedRecord) {
+    s.fields[32]=m.drug.clone()
+    s.fields[33]=m.custom.clone()
+    s.fields[34]=m.dose.clone()
+    s.fields[35]=m.route.clone()
+    s.fields[36]=m.status.clone()
+    s.fields[37]=m.context.clone()
+    s.fields[38]=m.notes.clone()
+    s.fields[40]=m.order_text.clone()
+    s.fields[42]=m.unit.clone()
+    s.fields[43]=m.delivery.clone()
+    s.med.extra=m.more.clone()
+    s.med.source=m.source.clone()
+    s.med.evidence=m.evidence.clone()
+    s.med.key=m.key.clone()
+}
+
+priv fn med_open(mut s:Desk,mut f:Frame) {
+    if s.screen!="Timeline" || s.edit==0 {return}
+    let .Some(e)=chart.lookup(s.c,s.edit) else{return}
+    if !has_med(e) {return}
+    if s.med.edit==e.id {
+        navigate(mut s,"Medication",mut f)
+        return
+    }
+    if has_med_draft(s) {f.notice="Finish or discard the open Medication draft first.";return}
+    let m=std.json.decode<MedRecord>(e.structured) ?? return
+    drug_clear(mut s)
+    s.med.edit=e.id
+    s.med.previous=std.json.encode(e)
+    s.med.mode=m.mode.clone()
+    s.med.weight=m.weight.clone()
+    s.med.basis=m.basis.clone()
+    med_load(mut s,m)
+    navigate(mut s,"Medication",mut f)
+}
+
+priv fn med_commit(mut s:Desk,note:calc.Review,now:u64,mut f:Frame)->u64 {
+    let m=med_record(s)
+    let raw=std.json.encode(m)
+    if raw.len()>131072 {f.notice="Medication entry too long.";return 0}
+    let id=s.med.edit
+    let detail="${m.mode} / ${note.detail}"
+    if id==0 {
+        id=chart.record_at(mut s.c,now,now,"Medication",note.label,detail,note.pending)
+        if id==0 {return 0}
+    }else{
+        let .Some(prior)=chart.lookup(s.c,id) else {f.notice="This event was removed. Discard the draft.";return 0}
+        if !has_med(prior) || std.json.encode(prior)!=s.med.previous {
+            f.notice="This event changed. Discard the draft and reopen the latest entry."
+            return 0
+        }
+        let original=std.json.decode<MedRecord>(prior.structured) ?? return 0
+        if original.weight!=m.weight || original.basis!=m.basis || original.mode!=m.mode {
+            f.notice="The original weight and patient group must be preserved."
+            return 0
+        }
+        if !chart.amend(mut s.c,id,now,note.label,detail) {return 0}
+    }
+    let i=s.c.events.len()-1
+    s.c.events[i].structured=move raw
+    s.c.events[i].pending=note.pending
+    s.med.receipt=id
+    id
+}
+
+// Same navigation aliases as v59 agency-context.mjs. A match is a link to
+// study topics only. It never asserts that a policy applies to this record.
+priv fn med_agency_product(name:str)->bool {
+    let names:Vec<str>=["diazepam","valium","diazepam (valium)","lorazepam","ativan","lorazepam (ativan)",
+        "midazolam","versed","midazolam (versed)","etomidate","amidate","etomidate (amidate)",
+        "ketamine","ketalar","ketamine (ketalar)","rocuronium","zemuron","vecuronium","norcuron",
+        "succinylcholine","anectine","quelicin","fentanyl","sublimaze","fentanyl citrate","morphine",
+        "morphine sulfate","hydromorphone","dilaudid","hydromorphone (dilaudid)"]
+    names.contains(std.text.ascii_lower_str(name.trim()))
+}
+
+priv fn med_links(mut p:Page,name:str) {
+    if med_agency_product(name) {
+        pair(mut p,"Drug policy","agency:controlled","Waste guide","agency:waste")
+    }else{
+        full(mut p,"Medication policy","agency:medication",0)
+    }
+}
+
+priv fn med_timeline(mut p:Page,e:chart.Event) {
+    let m=std.json.decode<MedRecord>(e.structured) ?? return
+    full(mut p,if e.pending {"Finish medication details"}else{"Edit medication details"},"drug:edit",1)
+    med_links(mut p,med_name(m))
+    full(mut p,"Policy / medical control","sheet:jump:Policy variance / medical control",0)
+    full(mut p,"Controlled substance reconciliation","sheet:jump:Controlled substance reconciliation",0)
+}
+
+priv fn med_concentrations()->Vec<str> {
+    ["","mg/mL","micrograms/mL","g/mL","units/mL","mEq/mL","mmol/mL"]
+}
+
+priv fn med_decimal(raw:str,zero:bool)->bool {
+    if raw.is_empty() || raw.len()>30 {return false}
+    let dot=false
+    let digit=false
+    let positive=false
+    for i in 0..raw.len() {
+        let c=raw.byte(i)
+        if c==46 && !dot {dot=true}
+        else if c>=48 && c<=57 {digit=true;if c!=48 {positive=true}}
+        else{return false}
+    }
+    digit && (zero || positive)
+}
+
+priv fn med_more_error(x:MedDetails)->str {
+    if !x.number.is_empty() && (std.num.parse_u64(x.number) ?? 0)==0 {return "Dose number must be a positive whole number."}
+    if !x.concentration.is_empty() && !med_decimal(x.concentration,false) {return "Enter a positive decimal concentration."}
+    if !med_concentrations().contains(x.strength) {return "Choose valid concentration units."}
+    if !x.volume.is_empty() && !med_decimal(x.volume,true) {return "Enter a nonnegative decimal volume in mL."}
+    ""
+}
+
+priv fn med_extras(m:MedRecord)->str {
+    let x=m.more
+    let lines:Vec<str>=[]
+    if !m.order_text.is_empty() && m.status!="Ordered" && m.status!="Prepared" {lines.push("Order ${m.order_text}")}
+    if !x.number.is_empty() {lines.push("Dose number ${x.number}")}
+    if !x.concentration.is_empty() || !x.strength.is_empty() {
+        let amount=if x.concentration=="" {"amount pending"}else{x.concentration.clone()}
+        let unit=if x.strength=="" {"units pending"}else{x.strength.clone()}
+        lines.push("Concentration $amount $unit")
+    }
+    if !x.volume.is_empty() {lines.push("Documented volume ${x.volume} mL")}
+    if !x.site.is_empty() {lines.push("Site ${x.site}")}
+    if !x.indication.is_empty() {lines.push("Indication ${x.indication}")}
+    if !x.response.is_empty() {lines.push("Response ${x.response}")}
+    if !x.prescriber.is_empty() {lines.push("Prescriber ${x.prescriber}")}
+    if !x.check.is_empty() {lines.push("Independent check ${x.check}")}
+    if !x.concern.is_empty() {lines.push("Safety concern ${x.concern}")}
+    if !x.protocol.is_empty() {lines.push("Protocol ${x.protocol}")}
+    if !x.performed.is_empty() {lines.push("Administration time ${x.performed}")}
+    if !x.certainty.is_empty() {lines.push("Time certainty ${x.certainty}")}
+    if !x.recorder.is_empty() {lines.push("Recorder ${x.recorder}")}
+    if !x.missing.is_empty() {lines.push("Missing values ${x.missing}")}
+    if !m.evidence.is_empty() {lines.push(m.evidence.clone())}
+    if lines.is_empty() {""}else{"\n${std.text.join(lines,"\n")}"}
+}

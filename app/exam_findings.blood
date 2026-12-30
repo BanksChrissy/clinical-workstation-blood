@@ -1,0 +1,241 @@
+namespace station
+
+@derive(std.Json)
+priv struct ExamObservation {
+    finding: str
+    state: str
+}
+
+@derive(std.Json)
+priv struct ExamSnapshot {
+    schema: str
+    presentations: Vec<str>
+    marks: Vec<str>
+    observations: Vec<ExamObservation>
+}
+
+@derive(std.Json)
+priv struct ExamRecord {
+    snapshot: ExamSnapshot
+    assessment: Vec<ExamObservation>
+}
+
+// Only explicit selections enter the record. Repeated findings such as fever
+// share one answer across presentations. Empty choices contribute nothing.
+priv fn exam_snapshot(s: Desk) -> ExamSnapshot {
+    let gates = reason.gates()
+    let labels: Vec<str> = ["", "Present", "Observed absent", "Uncertain"]
+    let seen: Set<str> = Set.new()
+    let out = ExamSnapshot {schema:"workstation.findings.v1", presentations:[],
+        marks:Vec.filled<str>(gates.len(),""), observations:[]}
+    for i in 0..gates.len() {
+        if s.marks[i].is_empty() {continue}
+        let names = reason.findings(i)
+        for j in 0..names.len() {
+            let choice = reason.picked(s.marks[i],j)
+            if choice==0 || choice>3 { continue }
+            if out.marks[i].is_empty() {out.presentations.push(gates[i].clone())}
+            let changed = reason.choose(out.marks[i],j,choice)
+            out.marks[i] = move changed
+            if seen.contains(names[j]) {continue}
+            seen.insert(names[j].clone())
+            out.observations.push(ExamObservation {finding:names[j].clone(),state:labels[choice].clone()})
+        }
+    }
+    out
+}
+
+priv fn exam_saved(s: Desk, shot: ExamSnapshot) -> bool {
+    if s.exam.saved==0 {return false}
+    let .Some(e) = chart.lookup(s.c,s.exam.saved) else {return false}
+    let record = std.json.decode<ExamRecord>(e.structured) ?? return false
+    record.snapshot.marks == shot.marks
+}
+
+priv fn exam_resume(mut s: Desk, mut f: Frame) {
+    let events = chart.effective(s.c)
+    for i in 0..events.len() {
+        let e = events[events.len()-1-i]
+        if e.kind != "Diagnostic assessment" {continue}
+        let item = std.json.decode<ExamRecord>(e.structured) ?? {
+            f.notice = "Latest assessment has no intact structured findings."
+            return
+        }
+        let shot = item.snapshot
+        if shot.schema != "workstation.findings.v1" || shot.marks.len()!=s.marks.len() ||
+           shot.observations.is_empty() {f.notice="No structured findings to restore.";return}
+        let prior = s.marks.clone()
+        s.marks = shot.marks.clone()
+        if std.json.encode(exam_snapshot(s)) != std.json.encode(shot) {
+            s.marks = move prior
+            f.notice = "Inconsistent findings snapshot. Existing choices kept."
+            return
+        }
+        for j in 0..s.marks.len() {
+            if !s.marks[j].is_empty() {s.gate=j;break}
+        }
+        s.exam.saved=e.id
+        f.notice = "Restored findings from ${chart.clock_utc(e.t)} UTC. Check before repeating."
+        exam_tab(mut s,0,mut f)
+        return
+    }
+    f.notice = "No recorded findings to restore."
+}
+
+priv fn exam_statuses() -> Vec<str> {
+    ["Not assessed","Considering","Suspected","Supported by findings",
+     "Confirmed by appropriate assessment / testing","Less likely","Unresolved"]
+}
+
+priv fn exam_fields() -> Vec<str> {
+    ["Pathway reviewed","Assessment status","Working diagnosis / physiological problem","Supporting findings",
+     "Conflicting findings / important alternatives","Not assessed / examination limits","Tests planned / pending",
+     "Results / interpretation","Immediate care planned","Definitive care / destination","Reference version"]
+}
+
+priv fn exam_entries(s: Desk) -> Vec<ExamObservation> {
+    let fields = exam_fields()
+    let out: Vec<ExamObservation> = []
+    for i in 0..fields.len() {
+        let content = exam_field(s.exam.documents,i)
+        if content.is_empty() && i!=1 {continue}
+        let value = if i==1 && content.is_empty() {"Not assessed"}else{content.clone()}
+        out.push(ExamObservation{finding:fields[i].clone(),state:value})
+    }
+    out
+}
+
+priv fn exam_lines(shot: ExamSnapshot) -> Vec<str> {
+    let lines: Vec<str> = []
+    if !shot.presentations.is_empty() {lines.push(std.text.join(shot.presentations," / "))}
+    for observation in shot.observations { lines.push("${observation.state}: ${observation.finding}") }
+    lines
+}
+
+priv fn exam_record(mut s: Desk, now: u64, document: bool, repeat: bool, mut f: Frame) {
+    let shot = exam_snapshot(s)
+    let n = shot.observations.len()
+    let entries: Vec<ExamObservation> = if document {exam_entries(s)}else{[]}
+    if n==0 && (entries.is_empty() || (entries.len()==1 && entries[0].state=="Not assessed")) {
+        f.notice = "Choose an observation or enter an assessment first."
+        return
+    }
+    if !document && !repeat && exam_saved(s,shot) {
+        f.notice = "Already recorded. Use Record repeat after reassessment."
+        return
+    }
+    let lines = exam_lines(shot)
+    for item in entries {lines.push("${item.finding}: ${item.state}")}
+    let label = if document {"Diagnostic assessment"}else if n==1 {"Focused exam · 1 observation"}else{"Focused exam · $n observations"}
+    let data = std.json.encode(ExamRecord{snapshot:move shot,assessment:move entries})
+    if exam_save(mut s,now,"Diagnostic assessment",label,std.text.join(lines,"\n"),data,mut f) {
+        s.exam.saved=s.c.events.len()
+        if document {s.exam.documents=[];exam_tab(mut s,0,mut f)}
+    }
+}
+
+priv fn exam_document(mut p: Page, s: Desk) {
+    heading(mut p,"Diagnostic assessment")
+    let lines = exam_lines(exam_snapshot(s))
+    if !lines.is_empty() {
+        paragraph(mut p,"The current findings below will be recorded with your assessment.",true)
+        paragraph(mut p,std.text.join(lines,"\n"),false)
+    }
+    let labels=exam_fields()
+    for i in 0..labels.len() {
+        let value=exam_field(s.exam.documents,i)
+        if i==1 {
+            field(mut p,labels[i],if value.is_empty(){"Not assessed"}else{value}, "exam:doc:1",exam_statuses())
+        }else{field(mut p,labels[i],value,"exam:doc:$i",[])}
+    }
+    pair(mut p,"Clear notes","confirm:exam:notes","Record exam","exam:document")
+}
+
+priv fn exam_choices(mut p: Page, s: Desk) {
+    let gates = reason.gates()
+    let quick: Vec<str> = ["Dyspnea","Chest pain","Poor flow","Altered","Abdominal","Trauma"]
+    let ids: Vec<u64> = [1,2,3,7,10,15]
+    let cols: u64 = if p.w>=660 {6}else{3}
+    let w=(p.w+6)/cols-6
+    for i in 0..quick.len() {
+        let x=p.x+(i%cols)*(w+6)
+        let y=p.y
+        button(mut p,x,y,w,quick[i],"exam:gate:${ids[i]}",if ids[i]==s.gate{1}else{0})
+        if (i+1)%cols==0 {p.y+=50}
+    }
+    field(mut p,"All presentations",gates[s.gate],"gate",gates)
+    let names=reason.findings(s.gate)
+    let picks=reason.current(s.marks,s.gate)
+    let statuses: Vec<str> = ["—","Present","Absent","Unsure"]
+    paragraph(mut p,"— means not assessed. Absent means observed absent. Choices carry across shared findings.",true)
+    for i in 0..names.len() {
+        let choice=reason.picked(picks,i)
+        let x=p.x
+        let y=p.y
+        let width=p.w
+        if width>=700 && names[i].len()*9<=width-380 {
+            text(mut p,x,y,width-378,44,names[i],15,600,"#173648")
+            p.x=x+width-366
+            p.w=366
+        }else{
+            text(mut p,x,y,width,32,names[i],if names[i].len()*9>width{12}else{15},600,"#173648")
+            p.y+=34
+        }
+        exam_grid(mut p,statuses,4,"exam:pick:$i:",choice)
+        p.w=width
+        p.x=x
+    }
+    let shot=exam_snapshot(s)
+    let saved=exam_saved(s,shot)
+    let n=shot.observations.len()
+    let count=shot.presentations.len()
+    let stamp=if saved {"Recorded"}else{"Draft"}
+    paragraph(mut p,"$stamp   /   Observations · $n    /    Presentations · $count",false)
+    if saved {pair(mut p,"Review","exam:tab:3","Record repeat","exam:repeat")}
+    else {pair(mut p,"Review","exam:tab:3","Record findings","findings")}
+    full(mut p,"Document assessment","exam:tab:4",0)
+    if count>1 {
+        heading(mut p,"Selected presentations")
+        for j in 0..gates.len() {
+            if shot.marks[j].is_empty() {continue}
+            row(mut p,gates[j],reason.summary(j,shot.marks[j]),"exam:gate:$j")
+        }
+    }
+    survey_links(mut p,s)
+    if n>0 {
+        let x=p.x
+        let y=p.y
+        let cell=(p.w-10)/2
+        button(mut p,x,y,cell,"Clear section","confirm:clearFindings",0)
+        button(mut p,x+cell+10,y,cell,"Clear all","confirm:exam:clear",3)
+        p.y+=54
+    }
+    full(mut p,"Restore latest recorded findings","confirm:exam:resume",0)
+}
+
+priv fn exam_review(mut p: Page, s: Desk) {
+    let all: Vec<reason.Snapshot>=[]
+    let shot=exam_snapshot(s)
+    for i in 0..s.marks.len() {
+        if i==s.gate || !shot.marks[i].is_empty() {
+            all.push(reason.Snapshot{gate:i,states:reason.current(s.marks,i)})
+        }
+    }
+    let candidates=reason.review_all(all,s.group=="Adult")
+    heading(mut p,"Differential review")
+    paragraph(mut p,"Current presentation and selected findings. Counts are associations only. No diagnosis, probability or exclusion is assigned.",true)
+    pair(mut p,"Assessment","exam:tab:4","Scores","go:Scores")
+    field(mut p,"Filter by chapter, topic or finding",s.exam.filter,"exam:filter",[])
+    let count: u64 = 0
+    for c in candidates {
+        if !matches("${c.id} ${c.title} ${c.details}",s.exam.filter) {continue}
+        count+=1
+        if count<=s.exam.page || count>s.exam.page+8 {continue}
+        row(mut p,c.title,"Chapter ${c.id}   /   ${c.count} supporting   /   Open reader","chapter:${c.id}")
+        paragraph(mut p,c.details,true)
+    }
+    if count==0 {paragraph(mut p,"No matching chapters.",true)}
+    else {paragraph(mut p,"$count matching chapters",true)}
+    if s.exam.page>0 {full(mut p,"Previous chapters","exam:less",0)}
+    if s.exam.page+8<count {full(mut p,"More chapters","exam:more",1)}
+}

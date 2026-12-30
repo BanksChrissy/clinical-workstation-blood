@@ -80,7 +80,10 @@ test-worksheets: wasm
 
 test-flow: wasm
 	$(NODE) tests/flow.mjs
+	$(NODE) tests/medication.mjs
+	$(NODE) tests/recovery.mjs
 
 clean:
 	$(RM) build/station.so build/station.dll build/station.dylib build/station.h \
 	      build/station.wasm build/assets.json build/Clinical_Workstation_Blood.html build/overview.png
+	$(RM) build/pages/index.html build/pages/sw.js build/pages/manifest.webmanifest build/pages/icon.svg build/pages/.nojekyll

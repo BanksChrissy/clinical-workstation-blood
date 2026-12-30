@@ -1,0 +1,143 @@
+namespace station
+
+priv fn exam_test_input(mut s: Desk, act: str, value: str, index: u64) {
+    let f=Frame {}
+    let r=Request { state:"", act:act.clone(), value:value.clone(), index, now:120, width:360, resource:"",payload:"" }
+    exam_event(mut s,r,mut f)
+}
+
+test "exam body preserves patient side in 26 regions and undo restores prior findings" {
+    let s=blank(100)
+    go(mut s,"Workup")
+    exam_test_input(mut s,"exam:tab:2","",0)
+    for side in 0..2 {
+        exam_test_input(mut s,"exam:side:$side","",0)
+        for i in 0..13 {
+            exam_test_input(mut s,"exam:region:$i","",0)
+            exam_test_input(mut s,"exam:detail"," Site Ω ",0)
+            let choice=i%10
+            exam_test_input(mut s,"exam:body:$choice","",0)
+            assert s.exam.part==13 && !has_exam_draft(s)
+            let e=s.c.events[side*13+i]
+            assert e.kind=="Physical assessment"
+            assert e.label.starts_with(body_labels(side==1)[i])
+            assert e.detail=="${body_findings()[choice]} · Site Ω"
+            assert e.structured.contains(body_ids()[i])
+        }
+    }
+    assert s.c.events.len()==26
+    assert body_latest(s.c,true)[0].starts_with("No abnormality noted")
+    assert body_latest(s.c,false)[9].starts_with("Not assessed")
+    exam_test_input(mut s,"exam:region:2","",0)
+    exam_test_input(mut s,"exam:body:3","",0)
+    assert body_latest(s.c,true)[2].starts_with("Swelling")
+    assert body_latest(s.c,false)[2].starts_with("Tenderness")
+    assert chart.undo(mut s.c,125)
+    assert body_latest(s.c,true)[2].starts_with("Tenderness")
+    assert chart.void_event(mut s.c,16,127)
+    assert body_latest(s.c,true)[2].is_empty()
+    assert body_latest(s.c,false)[2].starts_with("Tenderness")
+}
+
+test "exam map has a matching accessible row and mirrored patient coordinates at mobile and desktop sizes" {
+    let s=blank(100)
+    s.exam.tab=2
+    for width in [360u64,640,910,1186,1440] {
+        let right_x:u64=0
+        for back in [false,true] {
+            s.exam.back=back
+            let p=Page {width}
+            header(mut p,s,121)
+            let at=p.f.nodes.len()
+            workup(mut p,s)
+            let shapes:u64=0
+            let list:u64=0
+            for i in at..p.f.nodes.len() {
+                let n=p.f.nodes[i]
+                assert n.x+n.w<=width && n.y+n.h<=p.y
+                if n.k=="poly" {
+                    assert n.text==body_labels(back)[shapes]
+                    assert n.act=="exam:region:$shapes"
+                    assert n.points.len()>=6 && n.points.len()%2==0
+                    if shapes==5 {
+                        if back {assert n.x>right_x}else{right_x=n.x}
+                    }
+                    shapes+=1
+                }else if n.k=="row" {
+                    assert n.text==body_labels(back)[list] && n.act=="exam:region:$list"
+                    list+=1
+                }
+            }
+            assert shapes==13 && list==13
+        }
+    }
+}
+
+test "exam partial ABCDE records missing domains explicitly and links without asserting findings" {
+    let s=blank(100)
+    exam_test_input(mut s,"exam:tab:1","",0)
+    assert s.exam.tab==0
+    go(mut s,"Workup")
+    exam_test_input(mut s,"exam:tab:1","",0)
+    exam_test_input(mut s,"exam:saveSurvey","",0)
+    assert s.c.events.is_empty()
+    exam_test_input(mut s,"exam:abc:1:2","",0)
+    exam_test_input(mut s,"exam:primary:2","Major bleeding",3)
+    exam_test_input(mut s,"exam:note:2","Demo limitations",0)
+    assert has_exam_draft(s)
+    exam_test_input(mut s,"exam:saveSurvey","",0)
+    assert !has_exam_draft(s)
+    let e=s.c.events[0]
+    assert e.kind=="Primary survey" && e.label.ends_with("2/5")
+    assert e.detail.contains("Airway: Not assessed") && e.detail.contains("Breathing: Increased effort")
+    assert e.detail.contains("Circulation: Major bleeding") && e.detail.contains("Examination limitations: Demo limitations")
+    let p=Page {width:360,w:328}
+    survey_links(mut p,s)
+    assert p.f.nodes[p.f.nodes.len()-1].act=="exam:gate:3"
+    assert exam_snapshot(s).observations.is_empty()
+}
+
+test "exam snapshots deduplicate shared findings, prevent duplicate submissions and restore from backup" {
+    let s=blank(100)
+    go(mut s,"Workup")
+    let f=Frame {}
+    for gate in [1u64,12] {
+        exam_test_input(mut s,"exam:gate:$gate","",0)
+        let i:u64=if gate==1 {5}else{0}
+        exam_test_input(mut s,"exam:pick:$i:1","",0)
+    }
+    assert has_exam_draft(s)
+    assert exam_snapshot(s).observations.len()==1
+    assert exam_snapshot(s).presentations.len()==2
+    exam_record(mut s,120,false,false,mut f)
+    exam_record(mut s,121,false,false,mut f)
+    assert !has_exam_draft(s) && s.c.events.len()==1
+    assert s.c.events[0].detail.contains("Present: Fever")
+    exam_test_input(mut s,"exam:repeat","",0)
+    assert s.c.events.len()==2
+    let restored=chart.restore(chart.backup(s.c)) ?? chart.fresh(100)
+    let next=blank(120)
+    next.c=move restored
+    exam_resume(mut next,mut f)
+    assert !has_exam_draft(next) && exam_snapshot(next).observations.len()==1
+    assert exam_snapshot(next).observations[0].finding=="Fever"
+    assert chart.amend(mut next.c,2,127,"Edited","New entry")
+    assert has_exam_draft(next)
+}
+
+test "exam notes and invalid controls leave the previously entered region intact" {
+    let s=blank(100)
+    go(mut s,"Workup")
+    exam_test_input(mut s,"exam:tab:2","",0)
+    exam_test_input(mut s,"exam:region:5","",0)
+    exam_test_input(mut s,"exam:detail","Training",0)
+    exam_test_input(mut s,"exam:detail",std.text.join(Vec.filled<str>(4097,"x"),""),0)
+    exam_test_input(mut s,"exam:side:1","",0)
+    exam_test_input(mut s,"exam:region:6","",0)
+    exam_test_input(mut s,"exam:body:90","",0)
+    assert !s.exam.back && s.exam.part==5 && s.exam.detail=="Training"
+    assert s.c.events.is_empty() && has_exam_draft(s)
+    exam_test_input(mut s,"confirm:exam:cancel","",0)
+    assert !has_exam_draft(s)
+    for i in 0..5 { assert primary_options(i).len()==primary_buttons(i).len() }
+}

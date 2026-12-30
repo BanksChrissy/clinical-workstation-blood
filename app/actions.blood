@@ -2,8 +2,18 @@ namespace station
 
 priv fn navigate(mut s:Desk,t:str,mut f:Frame) {
     if !pages().contains(t) {return}
+    if s.screen=="Library" && t!="Library" {s.guide=Guide{}}
+    if s.screen=="Timeline" {
+        s.timeline_search=s.query.clone()
+        s.timeline_offset=s.offset
+    }
     s.edit=0
     go(mut s,t)
+    if t=="Timeline" {
+        s.query=s.timeline_search.clone()
+        s.offset=s.timeline_offset
+    }
+    if t=="Vitals" {s.trend=false}
     f.reset=true
 }
 
@@ -13,14 +23,22 @@ priv fn write_entry(mut s:Desk,r:Request,mut f:Frame) {
     if a=="saveVitals" {
         let err=chart.vital_error(s.vit)
         if !err.is_empty() {f.notice=err;return}
+        if s.linked>0 && chart.lookup(s.c,s.linked).is_none(){f.notice="Source unavailable. Unlink before saving.";return}
         let ok=if s.vital_edit>0{chart.amend_vitals(mut s.c,s.vital_edit,now,s.vit)}else{chart.record_vitals(mut s.c,now,s.vit)>0}
         if !ok {f.notice="Unable to record this vital set";return}
+        if s.vital_edit==0 && s.linked>0 {
+            let last=s.c.events.len()-1
+            s.c.events[last].link=s.linked
+        }
+        s.expanded_vitals=false
         s.vit=chart.Vitals {}
+        s.linked=0
         s.vital_edit=0
         f.notice="Vital set saved"
         navigate(mut s,"Overview",mut f)
     }else if a=="confirm:clearVitals" {
         s.vit=chart.Vitals {}
+        s.linked=0
         s.vital_edit=0
         f.reset=true
     }else if a=="log" || a=="logPending" {
@@ -49,16 +67,14 @@ priv fn write_entry(mut s:Desk,r:Request,mut f:Frame) {
         if chart.lookup(s.c,s.edit) is .Some(e) {
             if e.kind!="Vitals"{return}
             if s.vital_edit!=s.edit {
-                if s.vit!=(chart.Vitals {}) {
+                if s.linked>0 || s.vit!=(chart.Vitals {}) {
                     f.notice="Save or clear your Vitals draft first."
                     return
                 }
                 s.vit=e.vitals.clone()
                 s.vital_edit=s.edit
             }
-            s.edit=0
-            go(mut s,"Vitals")
-            f.reset=true
+            navigate(mut s,"Vitals",mut f)
         }
     }else{
         let changed=false
@@ -95,13 +111,18 @@ priv fn recovery(mut s:Desk,r:Request,mut f:Frame) {
     }
     if a.starts_with("confirm:drop:") {
         let i=to_index(a[13..].clone())
-        if i<s.archives.len(){let _=s.archives.remove(i) ?? return}
+        if i<s.archives.len(){
+            let _=s.archives.remove(i) ?? return
+            if i<s.archived_forms.len(){let _=s.archived_forms.remove(i) ?? return}
+        }
         return
     }
+    let keep=chart.has_content(s.c) || !draft_names(s).is_empty()
     let next=blank(r.now)
     if a=="confirm:demo" {next=example(r.now)}
     else if a=="import" {
         if chart.restore(r.value) is .Some(c) {next.c=c;f.notice="Restored a Blood case"}
+        else if restore_workspace(r.value) is .Some(recovered) {next=move recovered; f.notice="Restored recorded entries and drafts"}
         else if chart.import_v59(r.value) is .Some(c) {
             next.c=c
             f.notice="Imported v59. Review retained source for drafts and structured details."
@@ -109,15 +130,39 @@ priv fn recovery(mut s:Desk,r:Request,mut f:Frame) {
     }else if a.starts_with("confirm:restore:") {
         let i=to_index(a[16..].clone())
         if i>=s.archives.len() {return}
+        if i<s.archived_forms.len() && !s.archived_forms[i].is_empty() {
+            let saved=std.json.decode<Desk>(s.archived_forms[i]) ?? {f.notice="Draft recovery failed. Archive retained.";return}
+            if !safe(saved){f.notice="Invalid drafts. Archive retained.";return}
+            next=move saved
+            next.screen="Overview"
+            next.edit=0
+            next.worksheet=0
+            next.query=""
+            next.item=0
+            next.offset=0
+        }
         next.c=s.archives.remove(i) ?? return
+        if i<s.archived_forms.len(){let _=s.archived_forms.remove(i) ?? return}
     }else if a!="confirm:new" {return}
-    if s.archives.len()>=20 && chart.has_content(s.c) {
+    if s.archives.len()>=20 && keep {
         f.notice="Archive full. Export and remove a saved case first."
         return
     }
     next.dark=s.dark
+    next.guide=Guide{}
+    next.favorites=s.favorites.clone()
     next.archives=s.archives.clone()
-    if chart.has_content(s.c){next.archives.push(s.c.clone())}
+    next.med.pins=s.med.pins.clone()
+    next.archived_forms=s.archived_forms.clone()
+    if keep {
+        while next.archived_forms.len()<next.archives.len(){next.archived_forms.push("")}
+        next.archives.push(s.c.clone())
+        let saved=s.clone()
+        saved.archives=[]
+        saved.archived_forms=[]
+        saved.c=chart.fresh(s.c.opened)
+        next.archived_forms.push(std.json.encode(saved))
+    }
     if next.c.mode=="Adult" || next.c.mode=="Pediatric"{next.group=next.c.mode.clone()}
     if a=="confirm:new"{next.screen="Patient"}
     s=move next
@@ -135,6 +180,35 @@ priv fn change(mut s:Desk,r:Request,mut f:Frame) {
     if r.value.len()>32768 {f.notice="Text too long.";return}
     let v=r.value.trim()
     if a.starts_with("go:") {navigate(mut s,a[3..].clone(),mut f)}
+    else if a.starts_with("guide:"){guide_event(mut s,r,mut f)}
+    else if a.starts_with("exam:") || a.starts_with("confirm:exam:") {exam_event(mut s,r,mut f)}
+    else if a.starts_with("agency:") {
+        if s.screen!="Library" {
+            let detour=r.clone()
+            detour.act="guide:agency"
+            guide_event(mut s,detour,mut f)
+        }
+        s.section="Agency"
+        s.item=0
+        s.offset=0
+        s.query=a[7..].clone()
+    }
+    else if a=="trend" {
+        if s.screen=="Vitals" && s.trend {s.trend=false}
+        else {navigate(mut s,"Vitals",mut f);s.trend=true}
+        f.reset=true
+    }
+    else if a=="expandVitals" {s.expanded_vitals=!s.expanded_vitals}
+    else if a=="reassess" && s.edit>0 {
+        if (s.linked>0 && s.linked!=s.edit) || s.vital_edit>0 || s.vit!=(chart.Vitals {}) {f.notice="Save or clear your current vitals draft first.";return}
+        s.linked=s.edit
+        navigate(mut s,"Vitals",mut f)
+    }
+    else if a=="unlink"{s.linked=0}
+    else if a.starts_with("assess:") || a=="recordScore" || a=="tool" || a=="confirm:resetScore" {assessment_event(mut s,r,mut f)}
+    else if a.starts_with("dir:"){directory_event(mut s,r,mut f)}
+    else if a.starts_with("care:") || a.starts_with("confirm:care:") {care_event(mut s,r,mut f)}
+    else if a.starts_with("hand:") || a=="reviewWork" || a.starts_with("crew:") {record_event(mut s,r,mut f)}
     else if a=="palette"{s.dark=!s.dark}
     else if a.starts_with("ecg:"){ecg_event(mut s,r,mut f)}
     else if a=="switch"{navigate(mut s,v,mut f)}
@@ -169,6 +243,8 @@ priv fn change(mut s:Desk,r:Request,mut f:Frame) {
     else if a=="pending" || a=="note" {
         navigate(mut s,"Timeline",mut f)
         s.fields[31]=if a=="pending"{"Pending"}else{"All events"}
+        s.query=""
+        s.offset=0
         if a=="note"{s.fields[1]="Note"}
     }else if a.starts_with("open:") || a=="closeEdit" || a=="editVitals" || a=="log" || a=="logPending" ||
         a=="amend" || a=="retime" || a=="resolve" || a=="confirm:void" || a=="confirm:undo" ||

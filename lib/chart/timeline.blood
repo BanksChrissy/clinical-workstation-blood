@@ -8,7 +8,7 @@ priv fn original(e: Event) -> u64 { if e.target == 0 { e.id } else { e.target } 
 priv fn valid_row(e: Event) -> bool {
     valid_time(e.t) && valid_time(e.entered) && !e.kind.trim().is_empty() &&
     e.kind.len() <= 200 && !e.label.trim().is_empty() && e.label.len() <= 4096 &&
-    e.detail.len() <= 65536 && e.author.len() <= 1000 && e.reason.len() <= 4096
+    e.structured.len() <= 131072 && e.detail.len() <= 65536 && e.author.len() <= 1000 && e.reason.len() <= 4096
 }
 
 /// Collapses corrections in entry order and sorts by observation time. The
@@ -101,6 +101,7 @@ pub fn amend(mut c: Chart, id: u64, now: u64, label: str, detail: str) -> bool {
     if e.kind == "Vitals" { return false }
     e.label = label.trim()
     e.detail = detail.trim()
+    e.structured = ""
     e.reason = "Amended"
     amend_row(mut c, move e, now)
 }
