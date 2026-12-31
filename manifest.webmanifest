@@ -6,8 +6,8 @@
   "short_name": "Blood",
   "description": "Blood · EMS simulation and field reference",
   "display": "standalone",
-  "theme_color": "#0b1d2b",
-  "background_color": "#061423",
+  "theme_color": "#c72227",
+  "background_color": "#f5f0e3",
   "icons": [
     {"src": "./blood-192.png", "type": "image/png", "sizes": "192x192", "purpose": "any"},
     {"src": "./blood-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any"},
