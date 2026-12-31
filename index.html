@@ -769,10 +769,9 @@ function header(n,y){
   const mid=y+h/2
   if(k==='box')rule(x,y,w,h,ink.head)
   if(k==='brand')dropStamp(x+6,y+1,.96,ivory,ink.head)
-  if(k==='text'){
-    if(text==='Blood' && x===58)printLabel('BLOOD',x-4,y+h/2+1,91,32,ivory,display)
-    else if(x===58)printLabel(text.toUpperCase(),x-3,mid+1,95,10.5,ivory,mono)
-    else if(n.color==='#DDF9F2')printLabel(text,x-1,mid,w+1,w<90?20:22,ivory,mono,false,true)
+  // Leave the two brand lines beside the home icon unpainted.
+  if(k==='text' && x!==58){
+    if(n.color==='#DDF9F2')printLabel(text,x-1,mid,w+1,w<90?20:22,ivory,mono,false,true)
     else printLabel(text,x,mid,w,n.size,ivory,sans,n.weight>550)
   }
   if(k==='button'){
