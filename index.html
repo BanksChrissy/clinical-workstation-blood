@@ -15,7 +15,13 @@
 <title>Blood</title>
 <style>
   body { margin:0; background:#f1f5f7; color:#142f40; font:16px -apple-system,BlinkMacSystemFont,system-ui,Arial,sans-serif; }
-  canvas { position:fixed; inset:0; margin:auto; touch-action:pan-y pinch-zoom; }
+  #station {display:block;position:fixed;top:0;left:0;right:0;margin:0 auto;
+    width:100%;max-width:1440px;height:100%;height:100dvh;overflow:hidden;
+    touch-action:pan-y pinch-zoom;-webkit-tap-highlight-color:transparent;
+    user-select:none;-webkit-user-select:none;-webkit-text-size-adjust:100%}
+  #station * {pointer-events:none}
+  #station text {white-space:pre;dominant-baseline:central}
+  #station, #menu svg {stroke-linecap:round;stroke-linejoin:round}
   dialog { font:inherit; color:inherit; width:min(420px,80vw); padding:20px; border:0; border-radius:14px; }
   dialog::backdrop { background:#102b3e99; }
   select,textarea { width:100%; box-sizing:border-box; margin:18px 0; padding:12px; font:inherit; border:1px solid #a5b9c4; border-radius:8px; }
@@ -23,18 +29,18 @@
   button[type=submit] { float:right; background:#07685d; color:white; }
   output { pointer-events:none; position:fixed; bottom:22px; left:50%; transform:translateX(-50%); width:max-content; max-width:80vw; border-radius:10px; background:#102b3e; color:white; padding:12px 18px; }
   output:empty, pre { display:none; }
-  @media print { body { background:white !important; height:auto !important; } canvas, output, dialog {display:none} pre {display:block; white-space:pre-wrap; overflow-wrap:anywhere; font:11pt system-ui;} }
+  @media print { body { background:white !important; height:auto !important; } #station, output, dialog {display:none} pre {display:block; white-space:pre-wrap; overflow-wrap:anywhere; font:11pt system-ui;} }
   * { box-sizing:border-box; }
   [hidden] {display:none !important}
   body { overflow-anchor:none; }
-  canvas {touch-action:pan-y pinch-zoom; -webkit-tap-highlight-color:transparent; }
+
   :root { --safe:env(safe-area-inset-bottom,0px); }
   #clock {margin:14px 0; display:grid; gap:10px; grid-template-columns:1fr 1fr}
   #stamp {grid-column:1/-1; width:100%; min-width:0; padding:10px; min-height:48px; background:transparent; color:inherit; border:1px solid #899faf; border-radius:8px; font:inherit}
   #filter {font:inherit; padding:11px; border:1px solid #899faf; border-radius:9px;
     margin-top:12px; width:100%; min-height:44px; color:inherit; background:transparent}
   #menu.workspaces button {display:flex; align-items:center; gap:9px; min-width:0}
-  #menu.workspaces canvas {position:static; margin:0; flex-shrink:0}
+  #menu.workspaces svg {position:static; margin:0; flex-shrink:0}
   #menu.workspaces .word {font-size:clamp(.85rem,3.8vw,.98rem); letter-spacing:-.01em}
   @media(max-width:374px){#menu.workspaces button {gap:6px;padding-inline:6px}}
   @media(max-width:909px) {
@@ -399,7 +405,7 @@ input,textarea,select{font-size:16px}
 input:focus,textarea:focus,select:focus{outline:2px solid var(--red);outline-offset:1px}
 </style>
 <body>
-<canvas aria-label="Blood simulation" tabindex="0">Use a browser with Canvas and WebAssembly support.</canvas>
+<svg id="station" xmlns="http://www.w3.org/2000/svg" aria-label="Blood simulation" tabindex="0" preserveAspectRatio="none"></svg>
 <output role="status">Opening Blood…</output>
 <dialog>
   <form method="dialog">
@@ -434,7 +440,7 @@ input:focus,textarea:focus,select:focus{outline:2px solid var(--red);outline-off
 // The browser is a second rendering target. The station library owns the
 // layout, labels, actions and data model. Never load scripts from the snapshot.
 const one = selector => document.querySelector(selector)
-const canvas = one('canvas'), ctx = canvas.getContext('2d')
+const canvas=one('#station'), ctx=document.createElement('canvas').getContext('2d')
 const promptBox = one('dialog'), choices = one('select'), input = one('textarea')
 const output = one('output'), file = one('input[type=file]')
 const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {fatal:true})
@@ -557,57 +563,51 @@ function tick() {
     schedule()
   } catch (error) { frame.running = false; failure(error) }
 }
-function shape(x,y,w,h,r,fill,stroke) {
-  ctx.beginPath()
-  ctx.roundRect(x,y,w,h,r)
-  if (fill) { ctx.fillStyle=fill; ctx.fill() }
-  if (stroke) { ctx.strokeStyle=stroke; ctx.lineWidth=1.5; ctx.stroke() }
+// Keep the live UI in CSS pixels and draw the visible scene as native SVG.
+// The detached 2D context measures fonts only. No bitmap is scaled to the screen.
+const nsSVG='http://www.w3.org/2000/svg'
+let layer,gradientNumber
+function svgNode(name,attrs,parent=layer){
+  const el=document.createElementNS(nsSVG,name)
+  for(const key in attrs)el.setAttribute(key,attrs[key])
+  if(parent)parent.appendChild(el)
+  return el
 }
-function label(text,x,y,w,size,color,weight=500,center=false) {
-  if (!text || w <= 0) return
-  ctx.font = weight + ' ' + size + 'px system-ui, sans-serif'
-  ctx.fillStyle = color
-  ctx.textAlign = center ? 'center' : 'left'
-  ctx.textBaseline = 'middle'
-  text = text.replace(/[\r\n]+/g,' ')
-  if (ctx.measureText(text).width > w) {
-    let l=0, r=text.length
-    while (r-l > 1) {
-      const i = Math.floor((l+r)/2)
-      if (ctx.measureText(text.slice(0,i)+'…').width <= w) l=i
-      else r=i
-    }
-    text = text.slice(0,l) + '…'
+function shape(x,y,w,h,r,fill,stroke){
+  if(w<=0 || h<=0)return
+  svgNode('rect',{x,y,width:w,height:h,rx:Math.min(r,w/2,h/2),fill:fill||'none',
+    stroke:stroke||'none','stroke-width':1.5})
+}
+function vectorPath(d,fill,stroke,weight,transform='',parent=layer){
+  const attr={d,fill:fill||'none'}
+  if(stroke){attr.stroke=stroke;attr['stroke-width']=weight}
+  if(transform)attr.transform=transform
+  return svgNode('path',attr,parent)
+}
+function vectorText(text,x,y,w,font,color,center=false){
+  if(!text||w<=0)return
+  const length=ctx.measureText(text).width
+  const textNode=svgNode('text',{x:center?x+w/2:x,y,fill:color,'text-anchor':center?'middle':'start'})
+  textNode.style.font=font
+  if(length>w){
+    textNode.setAttribute('textLength',w)
+    textNode.setAttribute('lengthAdjust','spacingAndGlyphs')
   }
-  ctx.fillText(text, center ? x+w/2 : x, y, w)
+  textNode.textContent=text
 }
-function chevron(x,y,down=false) {
-  ctx.beginPath()
-  if (down) { ctx.moveTo(x-5,y-2); ctx.lineTo(x,y+3); ctx.lineTo(x+5,y-2) }
-  else { ctx.moveTo(x-2,y-5); ctx.lineTo(x+3,y); ctx.lineTo(x-2,y+5) }
-  ctx.lineWidth = 1.8
-  ctx.strokeStyle = ink.muted
-  ctx.stroke()
+function chevron(x,y,down=false){
+  vectorPath(down?'M-5 -2L0 3 5 -2':'M-2 -5L3 0 -2 5',null,ink.muted,1.8,'translate('+x+' '+y+')')
 }
-function plot({x,y,w,h,points,color}) {
-  if (points.length<2) return
-  ctx.beginPath()
-  points.forEach((v,i) => ctx.lineTo(x+i*w/(points.length-1), y+h-h*v))
-  ctx.lineJoin = 'round'
-  ctx.strokeStyle = color
-  ctx.lineWidth = 2.4
-  ctx.stroke()
-  ctx.lineTo(x+w,y+h+4)
-  ctx.lineTo(x,y+h+4)
-  const wash = ctx.createLinearGradient(x,y,x,y+h+4)
-  wash.addColorStop(0,color+'30')
-  wash.addColorStop(1,color+'03')
-  ctx.fillStyle = wash
-  ctx.fill()
-  ctx.beginPath()
-  ctx.arc(x+w,y+h-h*points.at(-1),3.5,0,2*Math.PI)
-  ctx.fillStyle = color
-  ctx.fill()
+function plot({x,y,w,h,points,color}){
+  if(points.length<2)return
+  const path=points.map((v,i)=>(i?'L':'M')+(x+i*w/(points.length-1))+' '+(y+h-h*v)).join('')
+  const id='trend'+(++gradientNumber)
+  const grad=svgNode('linearGradient',{id,x1:0,y1:0,x2:0,y2:1})
+  svgNode('stop',{offset:0,'stop-color':color,'stop-opacity':.19},grad)
+  svgNode('stop',{offset:1,'stop-color':color,'stop-opacity':.012},grad)
+  vectorPath(path+'L'+(x+w)+' '+(y+h+4)+'H'+x+'Z','url(#'+id+')')
+  vectorPath(path,null,color,2.4)
+  svgNode('circle',{cx:x+w,cy:y+h-h*points.at(-1),r:3.5,fill:color})
 }
 // Blood supplies all geometry. Fixed controls stay reachable during long
 // worksheet and reference views. Use exactly the same transform for hit tests.
@@ -630,17 +630,10 @@ const paths = {
   Cases:'M2 5H10L13 8H22V20H2Z',
   More:'M4 4H10V10H4ZM14 4H20V10H14ZM4 14H10V20H4ZM14 14H20V20H14Z'
 }
-const glyphs = Object.fromEntries(Object.entries(paths).map(([id,d]) => [id,new Path2D(d)]))
-function icon(id,x,y,size,color,ctx=canvas.getContext("2d")) {
-  if (!glyphs[id]) return
-  ctx.save()
-  ctx.translate(x,y)
-  ctx.scale(size/24,size/24)
-  ctx.lineCap=ctx.lineJoin='round'
-  ctx.lineWidth=1.9
-  ctx.strokeStyle=color
-  ctx.stroke(glyphs[id])
-  ctx.restore()
+const glyphs=paths
+function icon(id,x,y,size,color,parent=layer){
+  if(!glyphs[id])return
+  vectorPath(glyphs[id],null,color,1.9,'translate('+x+' '+y+') scale('+(size/24)+')',parent)
 }
 function fixed(n) {
   if (n.k==='dock') return 'dock'
@@ -673,9 +666,6 @@ function typeface(family,px,bold=false){
 function printLabel(text,x,y,w,size,c,f=sans,bold=false,center=false){
   if(!text||w<1)return
   ctx.font=typeface(f,size,bold)
-  ctx.textBaseline='middle'
-  ctx.textAlign=center?'center':'left'
-  ctx.fillStyle=c
   text=String(text).replace(/[\n\r]+/g,' ')
   if(ctx.measureText(text).width>w*1.1){
     let l=0,r=text.length
@@ -686,17 +676,13 @@ function printLabel(text,x,y,w,size,c,f=sans,bold=false,center=false){
     }
     text=text.slice(0,l)+'…'
   }
-  ctx.fillText(text,center?x+w/2:x,y,w)
+  vectorText(text,x,y,w,ctx.font,c,center)
 }
 function rule(x,y,w,h,color){
-  ctx.fillStyle=color;ctx.fillRect(x,y,w,h)
+  if(w>0 && h>0)svgNode('rect',{x,y,width:w,height:h,fill:color})
 }
 function symbol(d,x,y,scale,c,stroke=0){
-  ctx.save();ctx.translate(x,y);ctx.scale(scale,scale)
-  const path=new Path2D(d)
-  if(stroke){ctx.lineCap=ctx.lineJoin='round';ctx.lineWidth=stroke;ctx.strokeStyle=c;ctx.stroke(path)}
-  else {ctx.fillStyle=c;ctx.fill(path)}
-  ctx.restore()
+  vectorPath(d,stroke?null:c,stroke?c:null,stroke,'translate('+x+' '+y+') scale('+scale+')')
 }
 const dropPath='M16 0 C13 9 1 19 1 28 A15 15 0 0 0 31 28 C31 19 19 9 16 0Z'
 const crossPath='M13 17H19V24H26V30H19V37H13V30H6V24H13Z'
@@ -705,8 +691,8 @@ function dropStamp(x,y,scale,body,cut){
 }
 function specimenArt(x,y,s){
   // Two-ink print of a blood bag. All strokes are decorative, with no coded data.
-  ctx.save()
-  ctx.translate(x,y); ctx.scale(s,s); ctx.rotate(0.16)
+  const previous=layer
+  layer=svgNode('g',{transform:'translate('+x+' '+y+') scale('+s+') rotate(9.1673)'})
   const red=ink.red, white=ink.sheet
   const stroke=(p,c=red,w=2)=>symbol(p,0,0,1,c,w)
   stroke('M40 85V98Q40 109 53 109H75C104 109 96 81 84 81H77Q70 81 70 73V66',red,2.5)
@@ -717,7 +703,7 @@ function specimenArt(x,y,s){
   rule(19,32,31,32,white)
   dropStamp(26.6,36,.5,red,white)
   stroke('M14 18H25M14 21H19M46 18H53',red,1.3)
-  ctx.restore()
+  layer=previous
 }
 function styleLayout(next){
   if(next.section!=='Overview')return
@@ -753,19 +739,17 @@ function ticket(n,y){
   printLabel('ENCOUNTER',x+18,y+16,w-124,11,ink.red,mono)
   if(n.ticket==='full'){
     const edge=x+w-103
-    ctx.save()
-    ctx.beginPath();ctx.rect(edge,y+1,102,h-2);ctx.clip()
+    let dots='',perfs=''
     for(let i=0;i<26;i++)for(let j=0;j<32;j++){
-      if((i*4-53)**2+(j*4-64)**2<45**2)rule(edge+i*4,y+j*4,1.3,1.3,ink.rule)
+      if((i*4-53)**2+(j*4-64)**2<45**2)dots+='M'+(edge+i*4)+' '+(y+j*4)+'h1.3v1.3h-1.3Z'
     }
+    vectorPath(dots,ink.rule)
     specimenArt(edge+22,y+12,.88)
-    ctx.restore()
-    for(let i=4;i<h-4;i+=6)rule(edge,y+i,1,3,ink.rule)
+    for(let i=4;i<h-4;i+=6)perfs+='M'+edge+' '+(y+i)+'v3'
+    vectorPath(perfs,null,ink.rule,1)
     // The perforation divides the illustration from the active case.
-    for(const a of [y,y+h]){
-      ctx.beginPath();ctx.arc(edge,a,5,a===y?0:Math.PI,a===y?Math.PI:2*Math.PI)
-      ctx.fillStyle=ink.paper;ctx.fill();ctx.strokeStyle=ink.ink;ctx.lineWidth=1;ctx.stroke()
-    }
+    vectorPath('M'+(edge+5)+' '+y+'a5 5 0 0 1 -10 0',ink.paper,ink.ink,1)
+    vectorPath('M'+(edge-5)+' '+(y+h)+'a5 5 0 0 1 10 0',ink.paper,ink.ink,1)
     for(let i=x+126;i<edge-20;i+=6)symbol('M0 10L5 0',i,y+101,1,ink.rule,2)
   }
 }
@@ -907,7 +891,10 @@ function fieldLabel(n,y){
 function paint(){
   if(!frame)return
   const top=scrollY/scale
-  ctx.setTransform(canvas.width/width,0,0,canvas.height/height,0,-top*canvas.height/height)
+  canvas.setAttribute('viewBox','0 '+top+' '+width+' '+height)
+  const scene=document.createDocumentFragment()
+  layer=scene
+  gradientNumber=0
   const dark=frame.nodes[0].fill==='#101C27'
   ink=dark?nightInk:dayInk
   document.body.style.background=ink.paper
@@ -945,12 +932,9 @@ function paint(){
     }
     else if(k==='dot')shape(x,y,w,h,w/2,fill||color)
     else if(k==='poly'){
-      const points=n.points
-      ctx.beginPath()
-      for(let i=0;i<points.length;i+=2)ctx.lineTo(points[i],points[i+1])
-      ctx.closePath();ctx.fillStyle=fill;ctx.fill()
-      ctx.lineJoin='round';ctx.lineWidth=n===hover||n===focus?3:1.5
-      ctx.strokeStyle=n===hover||n===focus?ink.red:color;ctx.stroke()
+      const selected=n===hover||n===focus
+      svgNode('polygon',{points:n.points.join(' '),fill:fill||'none',
+        stroke:selected?ink.red:color,'stroke-width':selected?3:1.5})
       continue
     }
     else if(k==='text'){
@@ -975,10 +959,9 @@ function paint(){
         continue
       }
       ctx.font=typeface(sans,size,weight>=600)
-      ctx.fillStyle=['#4D6577','#B1C6D4'].includes(color)?ink.muted:['#18374A','#142F40','#E7F0F6'].includes(color)?ink.ink:color
-      ctx.textAlign='left';ctx.textBaseline='middle'
+      const bodyInk=['#4D6577','#B1C6D4'].includes(color)?ink.muted:['#18374A','#142F40','#E7F0F6'].includes(color)?ink.ink:color
       const lines=text.split('\n')
-      for(let i=Math.max(0,Math.floor((top-y)/22));i<lines.length&&y+i*22<top+height;i++)ctx.fillText(lines[i],x,y+i*22+11,w)
+      for(let i=Math.max(0,Math.floor((top-y)/22));i<lines.length&&y+i*22<top+height;i++)vectorText(lines[i],x,y+i*22+11,w,ctx.font,bodyInk)
     }
     else if(k==='button')choice(n,y)
     else if(k==='nav'){
@@ -1016,16 +999,15 @@ function paint(){
     else if(k==='plot')plot(n)
     else if(k==='series'){
       const pts=n.points
-      ctx.strokeStyle=ctx.fillStyle=color;ctx.lineWidth=2.5;ctx.lineJoin='round'
-      ctx.beginPath()
-      for(let i=0;i<pts.length;i+=2)ctx.lineTo(x+w*pts[i],y+h*(1-pts[i+1]))
-      ctx.stroke()
-      for(let i=0;i<pts.length;i+=2){
-        ctx.beginPath();ctx.arc(x+w*pts[i],y+h*(1-pts[i+1]),3.5,0,Math.PI*2);ctx.fill()
-      }
+      const coords=[]
+      for(let i=0;i<pts.length;i+=2)coords.push(x+w*pts[i],y+h*(1-pts[i+1]))
+      svgNode('polyline',{points:coords.join(' '),stroke:color,'stroke-width':2.5,fill:'none'})
+      for(let i=0;i<coords.length;i+=2)svgNode('circle',{cx:coords[i],cy:coords[i+1],r:3.5,fill:color})
     }
     if(n===hover||n===focus)shape(x+2,y+2,w-4,h-4,2,null,fixed(n)?ivory:ink.red)
   }
+  canvas.replaceChildren(scene)
+  layer=null
 }
 function schedule() {
   if (redraw) return
@@ -1034,15 +1016,11 @@ function schedule() {
 }
 // Re-anchor the visible field or section when the screen rotates.
 function resize(refresh=false) {
-  const pixels=Math.min(1440,document.documentElement.clientWidth)
-  const rows=innerHeight
+  // Measure the actual host, including Safari's side tools and changing chrome.
+  const bounds=canvas.getBoundingClientRect()
+  const pixels=Math.round(bounds.width), rows=Math.round(bounds.height)
   if(!pixels || !rows)return
-  // The initial WebKit viewport and display density can settle on different frames.
-  // Bound the backing store on larger displays without changing CSS hit coordinates.
-  const ratio=Math.min(devicePixelRatio||1,4,Math.sqrt(12000000/(pixels*rows)))
-  const backingWidth=Math.round(pixels*ratio), backingHeight=Math.round(rows*ratio)
-  if(!refresh && frame && canvas.width===backingWidth && canvas.height===backingHeight &&
-     canvas.style.width===pixels+'px' && canvas.style.height===rows+'px')return
+  if(!refresh && frame && width*scale===pixels && height*scale===rows)return
   const above=scrollY/scale+68
   const anchor=frame && scrollY>80 && frame.nodes.find(n=>n.y>=above && !fixed(n) && (n.act || n.k==='text'))
   const offset=anchor ? anchor.y*scale-scrollY : 0
@@ -1050,10 +1028,6 @@ function resize(refresh=false) {
   width = Math.max(360,pixels)
   scale = pixels/width
   height = rows/scale
-  if(refresh || canvas.width!==backingWidth)canvas.width=backingWidth
-  if(canvas.height!==backingHeight)canvas.height=backingHeight
-  canvas.style.width=pixels+'px'
-  canvas.style.height=rows+'px'
   if (old !== width || !frame) {
     send()
     if (anchor) {
@@ -1064,8 +1038,9 @@ function resize(refresh=false) {
   else { document.body.style.height = Math.ceil(frame.height*scale) + 'px'; paint() }
 }
 function hit(event) {
-  const x=(event.clientX-canvas.getBoundingClientRect().left)/scale
-  const top=scrollY/scale, y=(event.clientY+scrollY)/scale
+  const bounds=canvas.getBoundingClientRect()
+  const x=(event.clientX-bounds.left)*width/bounds.width
+  const top=scrollY/scale, y=top+(event.clientY-bounds.top)*height/bounds.height
   const under=y-top
   const overlay=under<64 || (width<910 && under>=height-62)
   return frame?.nodes.findLast(n => {
@@ -1164,13 +1139,9 @@ function activate(n) {
     b.textContent=option||'Clear'
     b.classList.toggle('picked',option===(act==='switch'?frame.section:text))
     if (act==='switch'){
-      const symbol=document.createElement('canvas')
-      symbol.width=symbol.height=40
-      symbol.style.width=symbol.style.height='20px'
-      symbol.setAttribute('aria-hidden','true')
+      const symbol=svgNode('svg',{width:20,height:20,viewBox:'0 0 24 24','aria-hidden':'true'},null)
       const picked=b.classList.contains('picked')
-      const night=document.documentElement.classList.contains('night')
-      icon(option,0,0,40,picked?ivory:ink.red,symbol.getContext('2d'))
+      icon(option,0,0,24,picked?ivory:ink.red,symbol)
       const word=document.createElement('span')
       word.className='word'
       word.textContent=option
@@ -1344,33 +1315,27 @@ async function start(wasm, assets) {
   if (frame && frame.section!=='Library' && ['#snhd','#agency'].includes(location.hash)) {
     send(location.hash==='#agency'?'guide:agency':'guide:open')
   }
-  let delayedLayout, densityQuery
+  let delayedLayout
   function settle(){
     clearTimeout(delayedLayout)
     delayedLayout=setTimeout(()=>resize(),250)
-  }
-  function watchDensity(){
-    densityQuery?.removeEventListener('change',watchDensity)
-    densityQuery=matchMedia('(resolution: '+devicePixelRatio+'dppx)')
-    densityQuery.addEventListener('change',watchDensity)
-    resize()
-    settle()
   }
   function resume(){
     if(document.hidden)return
     requestAnimationFrame(()=>resize())
     settle()
   }
-  watchDensity()
+  if(window.ResizeObserver){
+    const observe=new ResizeObserver(()=>resize())
+    observe.observe(canvas)
+  }
   addEventListener('resize',()=>{resize();settle()})
   window.visualViewport?.addEventListener('resize',settle)
   addEventListener('orientationchange',settle)
   addEventListener('pageshow',resume)
   document.addEventListener('visibilitychange',resume)
-  // Refresh the initial raster after the first composited frame and font loads.
-  // This is independent of the chart, including edits in an open dialog.
-  typeReady.then(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resize(true))))
-  setTimeout(()=>resize(),1000)
+  typeReady.then(()=>requestAnimationFrame(()=>resize(true)))
+  settle()
   addEventListener('scroll',() => {hover=null; schedule()}, {passive:true})
   addEventListener('afterprint',() => {one('pre').textContent=''})
   registerNavigation()
