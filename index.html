@@ -15,13 +15,14 @@
 <title>Blood</title>
 <style>
   body { margin:0; background:#f1f5f7; color:#142f40; font:16px -apple-system,BlinkMacSystemFont,system-ui,Arial,sans-serif; }
-  #station {display:block;position:fixed;top:0;left:0;right:0;margin:0 auto;
-    width:100%;max-width:1440px;height:100%;height:100dvh;overflow:hidden;
+  #station, #sheet {display:block;margin:0 auto;width:100%;max-width:1440px;overflow:hidden;
     touch-action:pan-y pinch-zoom;-webkit-tap-highlight-color:transparent;
     user-select:none;-webkit-user-select:none;-webkit-text-size-adjust:100%}
-  #station * {pointer-events:none}
-  #station text {white-space:pre;dominant-baseline:central}
-  #station, #menu svg {stroke-linecap:round;stroke-linejoin:round}
+  #station {position:fixed;top:0;left:0;right:0;height:100%;height:100dvh}
+  #sheet {height:100%}
+  #station *, #sheet {pointer-events:none}
+  #station text, #sheet text {white-space:pre;dominant-baseline:central}
+  #station, #sheet, #menu svg {stroke-linecap:round;stroke-linejoin:round}
   dialog { font:inherit; color:inherit; width:min(420px,80vw); padding:20px; border:0; border-radius:14px; }
   dialog::backdrop { background:#102b3e99; }
   select,textarea { width:100%; box-sizing:border-box; margin:18px 0; padding:12px; font:inherit; border:1px solid #a5b9c4; border-radius:8px; }
@@ -29,7 +30,7 @@
   button[type=submit] { float:right; background:#07685d; color:white; }
   output { pointer-events:none; position:fixed; bottom:22px; left:50%; transform:translateX(-50%); width:max-content; max-width:80vw; border-radius:10px; background:#102b3e; color:white; padding:12px 18px; }
   output:empty, pre { display:none; }
-  @media print { body { background:white !important; height:auto !important; } #station, output, dialog {display:none} pre {display:block; white-space:pre-wrap; overflow-wrap:anywhere; font:11pt system-ui;} }
+  @media print { body { background:white !important; height:auto !important; } #station, #sheet, output, dialog {display:none} pre {display:block; white-space:pre-wrap; overflow-wrap:anywhere; font:11pt system-ui;} }
   * { box-sizing:border-box; }
   [hidden] {display:none !important}
   body { overflow-anchor:none; }
@@ -405,6 +406,7 @@ input,textarea,select{font-size:16px}
 input:focus,textarea:focus,select:focus{outline:2px solid var(--red);outline-offset:1px}
 </style>
 <body>
+<svg id="sheet" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none"></svg>
 <svg id="station" xmlns="http://www.w3.org/2000/svg" aria-label="Blood simulation" tabindex="0" preserveAspectRatio="none"></svg>
 <output role="status">Opening Blood…</output>
 <dialog>
@@ -441,6 +443,7 @@ input:focus,textarea:focus,select:focus{outline:2px solid var(--red);outline-off
 // layout, labels, actions and data model. Never load scripts from the snapshot.
 const one = selector => document.querySelector(selector)
 const canvas=one('#station'), ctx=document.createElement('canvas').getContext('2d')
+const sheet=one('#sheet')
 const promptBox = one('dialog'), choices = one('select'), input = one('textarea')
 const output = one('output'), file = one('input[type=file]')
 const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {fatal:true})
@@ -534,10 +537,10 @@ function send(act = '', value = '', index = 0, persist = true) {
     state = next.state
     resource = next.resource
     frame = next
-    document.body.style.height = Math.ceil(frame.height * scale) + 'px'
+    document.body.style.height = frame.height * scale + 'px'
     if (frame.reset) scrollTo(0,position)
     focus = focus && !frame.reset ? frame.nodes.find(n => n.act === focus.act) : null
-    hover = null
+    setHover(null)
     paint()
     if (frame.notice) inform(frame.notice)
     if (frame.export_name) save(frame.export_name,frame.content)
@@ -559,8 +562,15 @@ function tick() {
     for (const n of now.nodes) {
       if ((!resource || n.y < 76) && (n.k === 'text' || n.k === 'body')) changed.set(id(n), n)
     }
-    frame.nodes = frame.nodes.map(n => changed.get(id(n)) || n)
-    schedule()
+    let contentChanged=false
+    frame.nodes = frame.nodes.map(n => {
+      const next=changed.get(id(n))
+      if(!next)return n
+      if(!fixed(n) && (n.text!==next.text || n.color!==next.color || n.weight!==next.weight))contentChanged=true
+      return next
+    })
+    if(contentChanged)schedule()
+    else paint(true)
   } catch (error) { frame.running = false; failure(error) }
 }
 // Keep the live UI in CSS pixels and draw the visible scene as native SVG.
@@ -887,24 +897,36 @@ function fieldLabel(n,y){
   printLabel(text||'—',x+12,y+h-20,w-(opts.length?39:24),16,ink.ink,sans,true)
   if(opts.length)chevron(x+w-19,y+h-20,true)
 }
-function paint(){
+// The browser scrolls the sheet in document space. Fixed controls have
+// their own viewport, so they never need to chase the scroll position.
+let showingJump=false
+function paint(controlsOnly=false){
   if(!frame)return
-  const top=scrollY/scale
-  canvas.setAttribute('viewBox','0 '+top+' '+width+' '+height)
-  const scene=document.createDocumentFragment()
-  layer=scene
-  gradientNumber=0
   const dark=frame.nodes[0].fill==='#101C27'
   ink=dark?nightInk:dayInk
-  document.body.style.background=ink.paper
-  document.documentElement.classList.toggle('night',dark)
-  rule(0,top,width,height+1,ink.paper)
-  const normal=frame.nodes.filter(n=>!fixed(n))
-  if(width>=910)rule(0,top,208,height+1,ink.dock)
-  for(const n of normal.concat(frame.nodes.filter(fixed))){
+  if(!controlsOnly){
+    document.body.style.background=ink.paper
+    document.documentElement.classList.toggle('night',dark)
+    sheet.setAttribute('viewBox','0 0 '+width+' '+frame.height)
+    gradientNumber=0
+    layer=document.createDocumentFragment()
+    if(width>=910 && height<764)rule(0,0,208,frame.height,ink.dock)
+    drawNodes(frame.nodes.filter(n=>!fixed(n)),dark)
+    sheet.replaceChildren(layer)
+  }
+  showingJump=jumpReady()
+  canvas.setAttribute('viewBox','0 0 '+width+' '+height)
+  layer=document.createDocumentFragment()
+  if(width>=910 && height>=764)rule(0,0,208,height+1,ink.dock)
+  drawNodes(frame.nodes.filter(fixed),dark)
+  canvas.replaceChildren(layer)
+  layer=null
+  if(hover && !hoverOutline?.isConnected)setHover(hover)
+}
+function drawNodes(nodes,dark){
+  for(const n of nodes){
     const {x,w,h,k,text,sub,color,size,weight,fill,act}=n
-    const y=placedY(n,top)
-    if(y+h+6<top||y-6>top+height)continue
+    const y=placedY(n,0)
     if(fixed(n)==='header')header(n,y)
     else if(k==='box'){
       if(n.ticket)ticket(n,y)
@@ -931,7 +953,7 @@ function paint(){
     }
     else if(k==='dot')shape(x,y,w,h,w/2,fill||color)
     else if(k==='poly'){
-      const selected=n===hover||n===focus
+      const selected=n===focus
       svgNode('polygon',{points:n.points.join(' '),fill:fill||'none',
         stroke:selected?ink.red:color,'stroke-width':selected?3:1.5})
       continue
@@ -960,7 +982,7 @@ function paint(){
       ctx.font=typeface(sans,size,weight>=600)
       const bodyInk=['#4D6577','#B1C6D4'].includes(color)?ink.muted:['#18374A','#142F40','#E7F0F6'].includes(color)?ink.ink:color
       const lines=text.split('\n')
-      for(let i=Math.max(0,Math.floor((top-y)/22));i<lines.length&&y+i*22<top+height;i++)vectorText(lines[i],x,y+i*22+11,w,ctx.font,bodyInk)
+      for(let i=0;i<lines.length;i++)vectorText(lines[i],x,y+i*22+11,w,ctx.font,bodyInk)
     }
     else if(k==='button')choice(n,y)
     else if(k==='nav'){
@@ -1003,10 +1025,8 @@ function paint(){
       svgNode('polyline',{points:coords.join(' '),stroke:color,'stroke-width':2.5,fill:'none'})
       for(let i=0;i<coords.length;i+=2)svgNode('circle',{cx:coords[i],cy:coords[i+1],r:3.5,fill:color})
     }
-    if(n===hover||n===focus)shape(x+2,y+2,w-4,h-4,2,null,fixed(n)?ivory:ink.red)
+    if(n===focus)shape(x+2,y+2,w-4,h-4,2,null,fixed(n)?ivory:ink.red)
   }
-  canvas.replaceChildren(scene)
-  layer=null
 }
 function schedule() {
   if (redraw) return
@@ -1023,7 +1043,7 @@ function resize(refresh=false) {
   const above=scrollY/scale+68
   const anchor=frame && scrollY>80 && frame.nodes.find(n=>n.y>=above && !fixed(n) && (n.act || n.k==='text'))
   const offset=anchor ? anchor.y*scale-scrollY : 0
-  const old = width
+  const old = width, oldScale=scale, oldHeight=height
   width = Math.max(360,pixels)
   scale = pixels/width
   height = rows/scale
@@ -1034,7 +1054,11 @@ function resize(refresh=false) {
       if(target)scrollTo(0, Math.max(0,target.y*scale-offset))
     }
   }
-  else { document.body.style.height = Math.ceil(frame.height*scale) + 'px'; paint() }
+  else {
+    if(scale!==oldScale)document.body.style.height=frame.height*scale+'px'
+    const railMoved=width>=910 && (oldHeight>=764)!==(height>=764)
+    paint(!refresh && !railMoved)
+  }
 }
 function hit(event) {
   const bounds=canvas.getBoundingClientRect()
@@ -1270,12 +1294,29 @@ file.onchange = async () => {
   } catch(error) { failure(error) }
 }
 canvas.onclick = event => {focus=null; activate(hit(event))}
+// Clearing a pointer highlight at the start of a scroll must stay cheap.
+let hoverOutline
+function setHover(node){
+  hoverOutline?.remove()
+  hoverOutline=null
+  hover=node
+  canvas.style.cursor=node?'pointer':'default'
+  if(!node)return
+  const pin=fixed(node)
+  const attrs={fill:'none',stroke:pin?ivory:ink.red,'stroke-width':1.5}
+  if(node.k==='poly'){
+    hoverOutline=svgNode('polygon',{...attrs,points:node.points.join(' '),'stroke-width':3},sheet)
+  }else{
+    hoverOutline=svgNode('rect',{...attrs,x:node.x+2,y:placedY(node,0)+2,
+      width:node.w-4,height:node.h-4,rx:2},pin?canvas:sheet)
+  }
+}
 canvas.onpointermove = event => {
   if (event.pointerType==='touch') return
   const node=hit(event)
-  if (hover!==node) { hover=node; canvas.style.cursor=hover?'pointer':'default'; schedule() }
+  if (hover!==node)setHover(node)
 }
-canvas.onpointerleave = () => {hover=null; schedule()}
+canvas.onpointerleave = () => {if(hover)setHover(null)}
 canvas.onkeydown = event => {
   if (!frame) return
   if (event.key==='Tab') {
@@ -1335,7 +1376,10 @@ async function start(wasm, assets) {
   document.addEventListener('visibilitychange',resume)
   typeReady.then(()=>requestAnimationFrame(()=>resize(true)))
   settle()
-  addEventListener('scroll',() => {hover=null; schedule()}, {passive:true})
+  addEventListener('scroll',() => {
+    if(hover)setHover(null)
+    if(showingJump!==jumpReady())paint(true)
+  }, {passive:true})
   addEventListener('afterprint',() => {one('pre').textContent=''})
   registerNavigation()
   setInterval(tick,1000)
