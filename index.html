@@ -441,7 +441,7 @@ const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {fatal:tru
 const limit = 64 * 1024 * 1024
 const key = 'clinical-workstation-blood.session.v1'
 let state = '', saved = null, writable = true, storageNotice = ''
-let engine, packs, frame, width, scale, dpr, height, resource = ''
+let engine, packs, frame, width, scale, height, resource = ''
 let offlineReady=false
 const bloodMark=new Image()
 bloodMark.onload=()=>schedule()
@@ -907,7 +907,7 @@ function fieldLabel(n,y){
 function paint(){
   if(!frame)return
   const top=scrollY/scale
-  ctx.setTransform(dpr*scale,0,0,dpr*scale,0,-top*dpr*scale)
+  ctx.setTransform(canvas.width/width,0,0,canvas.height/height,0,-top*canvas.height/height)
   const dark=frame.nodes[0].fill==='#101C27'
   ink=dark?nightInk:dayInk
   document.body.style.background=ink.paper
@@ -1033,20 +1033,27 @@ function schedule() {
   requestAnimationFrame(() => { redraw=false; paint() })
 }
 // Re-anchor the visible field or section when the screen rotates.
-function resize() {
+function resize(refresh=false) {
+  const pixels=Math.min(1440,document.documentElement.clientWidth)
+  const rows=innerHeight
+  if(!pixels || !rows)return
+  // The initial WebKit viewport and display density can settle on different frames.
+  // Bound the backing store on larger displays without changing CSS hit coordinates.
+  const ratio=Math.min(devicePixelRatio||1,4,Math.sqrt(12000000/(pixels*rows)))
+  const backingWidth=Math.round(pixels*ratio), backingHeight=Math.round(rows*ratio)
+  if(!refresh && frame && canvas.width===backingWidth && canvas.height===backingHeight &&
+     canvas.style.width===pixels+'px' && canvas.style.height===rows+'px')return
   const above=scrollY/scale+68
   const anchor=frame && scrollY>80 && frame.nodes.find(n=>n.y>=above && !fixed(n) && (n.act || n.k==='text'))
   const offset=anchor ? anchor.y*scale-scrollY : 0
-  const pixels = Math.min(1440, document.documentElement.clientWidth)
   const old = width
   width = Math.max(360,pixels)
   scale = pixels/width
-  height = innerHeight/scale
-  dpr = Math.min(3,devicePixelRatio)
-  canvas.width = Math.ceil(pixels*dpr)
-  canvas.height = Math.ceil(innerHeight*dpr)
-  canvas.style.width = pixels + 'px'
-  canvas.style.height = innerHeight + 'px'
+  height = rows/scale
+  if(refresh || canvas.width!==backingWidth)canvas.width=backingWidth
+  if(canvas.height!==backingHeight)canvas.height=backingHeight
+  canvas.style.width=pixels+'px'
+  canvas.style.height=rows+'px'
   if (old !== width || !frame) {
     send()
     if (anchor) {
@@ -1318,6 +1325,9 @@ canvas.onkeydown = event => {
   }
 }
 async function start(wasm, assets) {
+  const typeReady=document.fonts ? Promise.allSettled(
+    ['700 24px Condensed','400 14px Type','400 16px Print','700 16px Print']
+      .map(f=>document.fonts.load(f))) : Promise.resolve()
   const [module, raw] = await Promise.all([unpack(wasm),unpack(assets)])
   engine = (await WebAssembly.instantiate(module,{})).instance.exports
   engine.__wasm_call_ctors?.()
@@ -1334,19 +1344,33 @@ async function start(wasm, assets) {
   if (frame && frame.section!=='Library' && ['#snhd','#agency'].includes(location.hash)) {
     send(location.hash==='#agency'?'guide:agency':'guide:open')
   }
-  // A rotation can dispatch resize before the layout viewport settles.
-  let delayedLayout
+  let delayedLayout, densityQuery
   function settle(){
     clearTimeout(delayedLayout)
-    delayedLayout=setTimeout(()=>{
-      if(Math.abs(Math.min(1440,document.documentElement.clientWidth)-width*scale)>1)resize()
-    },250)
+    delayedLayout=setTimeout(()=>resize(),250)
   }
+  function watchDensity(){
+    densityQuery?.removeEventListener('change',watchDensity)
+    densityQuery=matchMedia('(resolution: '+devicePixelRatio+'dppx)')
+    densityQuery.addEventListener('change',watchDensity)
+    resize()
+    settle()
+  }
+  function resume(){
+    if(document.hidden)return
+    requestAnimationFrame(()=>resize())
+    settle()
+  }
+  watchDensity()
   addEventListener('resize',()=>{resize();settle()})
   window.visualViewport?.addEventListener('resize',settle)
   addEventListener('orientationchange',settle)
-  if(document.fonts)Promise.allSettled(['700 24px Condensed','400 14px Type','400 16px Print','700 16px Print']
-    .map(f=>document.fonts.load(f))).then(schedule)
+  addEventListener('pageshow',resume)
+  document.addEventListener('visibilitychange',resume)
+  // Refresh the initial raster after the first composited frame and font loads.
+  // This is independent of the chart, including edits in an open dialog.
+  typeReady.then(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resize(true))))
+  setTimeout(()=>resize(),1000)
   addEventListener('scroll',() => {hover=null; schedule()}, {passive:true})
   addEventListener('afterprint',() => {one('pre').textContent=''})
   registerNavigation()
