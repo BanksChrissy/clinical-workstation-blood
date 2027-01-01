@@ -2,7 +2,7 @@
 
 [Open Blood](https://bankschrissy.github.io/clinical-workstation-blood/) · [Field guide](https://bankschrissy.github.io/clinical-workstation-blood/#snhd) · [Agency references](https://bankschrissy.github.io/clinical-workstation-blood/#agency)
 
-Blood is a local-first EMS simulator written in Blood. The same engine handles charting, calculations, layouts and actions in a WebAssembly Canvas app and a native Qt desktop app.
+Blood is a local-first EMS simulator written in Blood. The web and desktop apps use the Blood engine for charting and calculations. The [field interface](field/BUILD.md) on GitHub Pages uses touch controls, native scrolling and a WebAssembly build of that engine.
 
 **Simulation only.** Use invented encounters. Clinical and operational validation are outstanding. Keep real patient and employer information out of Blood. Cases, drafts and exports are unencrypted.
 
@@ -12,12 +12,13 @@ Blood is a local-first EMS simulator written in Blood. The same engine handles c
 
 ## Try it
 
-- On iPhone, open the link in Safari and choose **Share → Add to Home Screen**. The shortcut uses the name **Blood** and the red drop. Open online once and check for **Offline ready**. An old shortcut may retain its original name and icon.
-- Blood starts blank. Use **Overview → Edit** for the encounter, team and weight. **Cases → New case** archives work you have entered. Upgrading removes untouched examples while keeping edited cases and drafts.
-- On phones, the bottom bar keeps Home, Vitals, Meds, Timeline and More in reach. Scroll down a long form to reveal **Jump** in the header. Tap a measurement on Overview for its history. **Field guide → Return** restores the open form.
-- Use **Workup** for the focused exam, ABCDE, body map or differential. **Scores** stores separate drafts. **Resuscitation** logs quick actions immediately. The CPR cycle remains visible while consulting a reference.
+- On iPhone, open the link in Safari and choose **Share → Add to Home Screen**. The shortcut uses the name **Blood** and the blood bag icon. Open online once and check for **Offline ready**. An old shortcut may retain its original name and icon.
+- Blood starts blank. Tap the encounter banner to edit case details. **Cases → New case** archives work you have entered. Upgrading removes untouched examples while keeping edited cases and drafts.
+- Tap the blood bag for Home. The menu button on the right opens navigation, and Back returns to the previous view. Settings is in the upper right.
+- Choose a full form from Home or open **Freestyle** to search individual fields. Add related fields to one entry, repeat a measurement, then tap **Record all**. Freestyle writes to the same encounter records as the full forms. Older incompatible drafts stay readable for manual re-entry.
+- Use **Workup** for the focused exam, ABCDE, body map or differential. **Scores** stores separate drafts. **Arrest** logs quick actions immediately. The CPR cycle remains visible while consulting a reference.
 - Review incomplete entries and draft work under **Handoff**. Use **All forms** for detailed events or **Close case** for disposition and closure. Open a Timeline row to add linked observations, edit, retime or void it. Corrections retain the original entry. Handoff wording requires review after a change.
-- **Cases → Settings** on the web opens device tools for the manual, renewal dates and local storage. The installed site also offers **Save drafts & update** and a session-only screen wake option on supported devices. The desktop version displays the storage location. Neither edition syncs to an account.
+- **Settings** on the web opens device tools for the manual, renewal dates and local storage. The installed site also offers **Save drafts & update** and a session-only screen wake option on supported devices. The desktop version displays the storage location. Neither edition syncs to an account.
 
 ## Field guide
 
@@ -44,6 +45,6 @@ The original [v59 snapshot](reference/v59) is preserved at commit `bac824005ca82
 
 ## Build and verify
 
-See [BUILD.md](BUILD.md) for the toolchain. Use `make web` for the self-contained `build/Blood.html` and installable `build/pages/`. Use `make demo` for a temporary desktop session or `make run` for local autosave. Desktop and browser saves are separate.
+To reproduce the published GitHub Pages app, follow the [field build and test instructions](field/BUILD.md). See [BUILD.md](BUILD.md) for the compiler and desktop toolchain. `make web` builds the original Canvas host in `build/Blood.html` and `build/pages/`. Use `make demo` for a temporary desktop session or `make run` for local autosave. Desktop and browser saves are separate.
 
 Run `make test` for both Blood engines, v59 comparisons, Qt checks, worksheet coverage, rapid logging, recovery, imports and guide tests. Additional browser checks are in [BUILD.md](BUILD.md). These checks measure software behavior. See [calculation](lib/calc/README.md) and [assessment](lib/reason/README.md) assumptions and limits.

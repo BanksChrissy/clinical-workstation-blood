@@ -1,0 +1,170 @@
+/* Common form surfaces. Use the same task colors and touch sizes as Home. */
+#desk.workspace{--max:940px;overflow-wrap:anywhere}
+#desk.workspace .titleRow{margin-bottom:12px}
+#desk .wsGuide{height:44px;width:44px;flex:none;padding:0;color:var(--muted)}
+#desk.workspace :is(.wsGrid,.fastOptions,.wsPick,.wsText,.wsNow,.wsStatus,.wsAtlas){margin-bottom:10px}
+.wsGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#desk .wsGrid:is(.wsOne,.wsEvents){grid-template-columns:minmax(0,1fr)}
+#desk .wsGrid.wsTwo{grid-template-columns:repeat(2,minmax(0,1fr))}
+#desk .wsGrid.wsOne>.wsTile{min-height:48px}
+#desk .wsTile,#desk .wsField{
+ display:flex;justify-content:flex-start;align-items:center;text-align:left;overflow-wrap:anywhere;
+ padding:11px;gap:9px;min-height:58px;line-height:1.2;border-radius:8px;
+ border:1px solid color-mix(in srgb,var(--tone) 33%,var(--paper));background:var(--wash)
+}
+#desk .wsTile span{min-width:0}
+#desk .wsTile small{display:block;color:var(--muted);font-size:14px;font-weight:400;line-height:1.3;margin-top:4px}
+#desk .wsTile svg,#desk .wsField svg{color:var(--tone)}
+#desk .wsRow{border-left:4px solid var(--tone);background:color-mix(in srgb,var(--wash) 52%,var(--sheet))}
+#desk .wsField{
+ position:relative;align-items:flex-start;flex-direction:column;gap:6px;padding:12px;width:100%;
+ border-left:4px solid var(--tone);background:color-mix(in srgb,var(--wash) 24%,var(--sheet))
+}
+#desk .wsField svg{position:absolute;right:9px;top:calc(50% - 9px)}
+#desk .wsField span,#desk .wsField strong{max-width:100%;padding-right:18px;white-space:pre-wrap;overflow-wrap:anywhere}
+#desk .wsField span{font-size:15px;line-height:1.25}
+#desk .wsField:has(strong) span{font-size:14px;color:var(--muted)}
+#desk .wsField strong{font-size:18px}
+#desk .wsPrimary{background:var(--brand);border-color:var(--brand);color:#fff9eb}
+#desk .wsPrimary svg{color:inherit}
+#desk.workspace .wsText{white-space:pre-line;line-height:1.43;font-size:16px}
+#desk.workspace .wsChoice{margin-block:13px}
+#desk.workspace .wsChoice h2{font-size:21px;line-height:1.1}
+#desk .wsSections button{flex-basis:130px;justify-content:start;text-align:left;border-left-width:4px}
+#desk .wsSections svg{color:var(--tone)}
+#desk .wsSections button[aria-pressed="true"] svg{color:inherit}
+#desk.workspace .fastOptions button:disabled{background:var(--faint);color:var(--muted);border:1px dashed var(--rule);opacity:.8}
+#desk.workspace .wsLeads{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+#desk.workspace .wsLeads button{font:700 22px Condensed,sans-serif;min-height:49px}
+#desk .wsStatus{display:grid;grid-template-columns:1fr 1fr;background:var(--sheet);border:1px solid var(--rule);border-radius:9px;overflow:hidden}
+.wsStatus span{padding:7px 9px;font:400 clamp(13px,3.45vw,15px) Type,monospace}
+.wsStatus span:last-child{background:var(--ink);color:var(--inverse);font:700 24px Condensed,sans-serif;grid-column:1/-1}
+#desk .wsNow{display:grid;grid-template-columns:1fr minmax(115px,30%);gap:8px}
+#desk .wsPick{border:1px solid var(--rule);border-radius:9px;background:var(--sheet);padding:7px}
+#desk.workspace .wsPick .fastOptions{margin:7px 0 0}
+#desk .wsDrug{display:flex;flex-direction:column;justify-content:space-between;gap:10px;padding:12px;background:var(--sheet);border-radius:8px;border:1px solid var(--rule)}
+#desk .wsDrug strong{white-space:pre-line;line-height:1.35}
+#desk.workspace .wsDrugActions{margin-bottom:0}
+#desk.workspace .wsDrugActions button{flex-basis:76px}
+.wsAtlas{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.7fr);gap:12px}
+#desk .wsBody{position:sticky;top:calc(var(--top) + 156px);width:100%;max-height:65dvh;color:var(--ink);touch-action:pan-y pinch-zoom}
+.wsBody polygon{cursor:pointer;stroke-linejoin:round}
+.wsBody polygon:is(:hover,:active){stroke:var(--red);stroke-width:4px}
+#desk .wsRegions{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+#desk .wsRegions .wsTile{padding:8px 6px;min-height:50px}
+#desk .wsRegions .wsTile:nth-child(5){grid-column:span 2}
+#desk.workspace .wsTile,#desk.workspace .wsField{scroll-margin-top:86px}
+dialog:has(#label),#menu button,dialog .actions button{border-radius:8px}
+#menu button:not(.picked){background:color-mix(in srgb,var(--wash,var(--faint)) 44%,var(--sheet));border-color:var(--rule)}
+@media(hover:hover){
+ #desk.workspace button:not(:disabled):hover,#desk .fastTabs button:hover,#desk .fastOptions button:hover{outline:2px solid var(--tone,var(--red));outline-offset:-2px}
+}
+@media(min-width:700px){
+ .wsGrid{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+ #desk .wsDrugs{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #desk .wsField,#desk .wsTile{padding:14px;min-height:65px}
+}
+@media(max-width:699px){
+ #desk .wsDrugs{grid-template-columns:minmax(0,1fr)}
+ #desk .wsTile{font-size:15px;padding:9px 8px;gap:7px}
+ #desk .wsField{padding:10px 7px}
+ #desk .wsField span{font-size:15px}
+ #desk .wsField svg{right:6px}
+ #desk .wsTile svg{width:20px}
+ #desk .wsRegions{grid-template-columns:minmax(0,1fr)}
+ #desk .wsRegions .wsTile:nth-child(5){grid-column:auto}
+ #desk .wsRegions .wsTile small{margin-top:1px;font-size:13px}
+ .wsAtlas{grid-template-columns:minmax(0,1fr) minmax(0,1.18fr);gap:8px}
+}
+@media(max-width:374px){
+ #desk.workspace{padding-inline:9px}
+ #desk.workspace .wsTile{font-size:14px;gap:5px;padding-inline:6px}
+ #desk .wsRegions .wsTile svg{display:none}
+ #desk.workspace .fastTabs:has(:nth-child(4)) button{font-size:13px;padding-inline:4px}
+}
+@media(max-height:500px){
+ #desk .wsBody{top:calc(var(--top) + 70px)}
+}
+
+/* Give longer choices room to wrap between words on narrow screens. */
+#desk .fastOptions:not(.numbers,.wsLeads,.wsSections,.wsDrugActions) button{flex-basis:124px}
+#desk .fastOptions.wsSheetSections button{flex-basis:151px}
+#desk.workspace .fastOptions button{max-width:100%;overflow-wrap:break-word}
+#desk.workspace .wsChoice .wsSections button{max-width:100%}
+@media(max-width:609px){
+
+
+ #desk .wsChoice .wsSections button{display:flex;flex-direction:column;align-items:start;gap:6px;text-wrap:balance}
+ #desk .wsChoice .wsSections:not(.wsSheetSections) button{flex-direction:row;align-items:center;flex-basis:88px}
+ #desk .wsChoice .wsSheetSections button{font-size:14px;flex-basis:135px}
+}
+@media(max-width:364px){
+ #desk .wsChoice .wsSheetSections button{flex-basis:125px}
+ #desk .fastOptions:not(.numbers,.wsLeads,.wsSections,.wsDrugActions) button{font-size:14px}
+}
+/* With enough room below the menu, give the section buttons that space.
+   Actions sit between the thumb controls, always clear of the scrolling form. */
+@media(max-width:930px) and (min-height:570px){
+ :root:not(.typing):has(#desk:not([hidden]):is(.procedure,.vitals),#desk.workspace:not([hidden])>.wsSave){
+   --lift:clamp(82px,calc(var(--visible-height) * .115),99px);
+   --actionTop:calc(var(--visible-top) + var(--visible-height) - var(--safe) - var(--lift) - var(--gutter) - var(--thumb));
+   --space:calc(var(--thumb) + var(--gutter) + 9px);
+   --dockX:calc(var(--left) + var(--push))
+ }
+ :root:not(.typing) #desk:is(.procedure,.vitals,.workspace:has(.wsSave)){
+   translate:none;position:relative;left:var(--push);padding-bottom:calc(var(--safe) + var(--lift) + var(--thumb) + 46px)
+ }
+ :root:not(.typing) #desk:is(.procedure,.vitals,.workspace:has(.wsSave)) .fastTabs{
+   position:fixed;inset:auto auto auto var(--dockX);top:calc(var(--actionTop) + var(--thumb) + 8px);
+   width:var(--content);padding:0 var(--gutter);margin:0;z-index:3
+ }
+ :root:not(.typing) #desk:is(.procedure,.vitals,.workspace:has(.wsSave)) .fastTabs::before{
+   position:fixed;content:"";top:calc(var(--actionTop) - 9px);left:var(--push);width:100%;height:calc(var(--lift) + var(--thumb) + var(--safe) + 30px);
+   background:var(--paper);border-top:1px solid var(--rule);z-index:-1
+ }
+ :root:not(.typing) #desk:is(.procedure,.vitals,.workspace:has(.wsSave)) :is(.saveLine,.wsSave>.wsGrid){
+   display:flex;align-items:center;position:fixed;z-index:4;top:var(--actionTop);
+   left:calc(var(--dockX) + var(--space));height:var(--thumb);width:calc(var(--content) - 2 * var(--space));
+   margin:0;gap:7px;padding:0
+ }
+ :root:not(.typing) #desk :is(.fastActions .saveLine,.wsSave) button{
+   flex:auto;min-width:0;font-size:15px;gap:5px;padding-inline:6px;min-height:var(--thumb);border-radius:10px
+ }
+ :root:not(.typing) #desk .wsSave button{justify-content:center;line-height:1.08;text-align:center;padding-block:5px}
+ :root:not(.typing) #desk .wsSave .fastOptions button{flex-basis:0}
+ #desk .fastActions .saveLine .inlineBtn{border:1px solid var(--rule)}
+ #desk .fastActions .saveLine .redBtn{flex-grow:2}
+ :root:not(.typing):has(#desk:not([hidden]):is(.procedure,.vitals),#desk.workspace:not([hidden])>.wsSave) body>#railMount:not(.revealed) #backStep{top:var(--actionTop)}
+ :root:not(.typing) #desk.vitals:has(#fast-history:not([hidden]))::after{
+   content:"Recorded sets";position:fixed;top:var(--actionTop);left:calc(var(--dockX) + var(--space));width:calc(var(--content) - 2 * var(--space));height:var(--thumb);
+   display:grid;place-items:center;z-index:3;text-transform:uppercase;font:700 22px Condensed,sans-serif;pointer-events:none
+ }
+}
+@media(max-width:399px){
+ #desk :is(.fastActions .saveLine,.wsSave) button svg{display:none}
+ #desk .fastActions .saveLine .inlineBtn{white-space:normal}
+}
+@media(min-width:931px){
+ #desk.workspace{--max:min(940px,100% - 150px)}
+ #desk:is(.procedure,.vitals,.workspace) .fastTabs{margin-bottom:5px}
+}
+
+
+/* In short landscape views, thumb controls sit in the margins. */
+@media(max-height:569px) and (min-width:620px){
+ #desk:is(.workspace,.vitals,.procedure,.review){
+   padding-inline:calc(var(--thumb) + var(--gutter) + 10px)
+ }
+}
+@media(max-width:930px) and (min-height:570px){
+ :root:not(.typing) #desk.workspace:has(.wsSave) .wsBody{top:calc(var(--top) + 68px);max-height:calc(100dvh - 260px - var(--top) - var(--safe))}
+ :root:not(.typing) #desk .wsJumps button{font-size:clamp(13px,3.6vw,16px)}
+ :root:not(.typing) #desk.workspace:has(.wsSave) :is(.wsTile,.wsField){scroll-margin-top:6px}
+}
+
+#desk .chartMeds{margin:14px 0}
+#desk .chartMeds .eventTable{max-height:240px;overflow-y:auto}
+#desk .chartMeds .recent strong{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:414px) and (min-height:570px){
+ :root:not(.typing) #desk.workspace .wsSave button[data-node]{font-size:clamp(13px,3.55vw,14px);flex:1 1 0;padding-inline:3px}
+}
